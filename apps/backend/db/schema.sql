@@ -46,6 +46,26 @@ DO $$ BEGIN
   CREATE TYPE activity_type AS ENUM ('Walk', 'Meal', 'Play', 'Care', 'Sleep', 'Park', 'Event');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
+DO $$ BEGIN
+  CREATE TYPE pet_verification_status AS ENUM ('UNVERIFIED', 'PENDING', 'VERIFIED', 'REJECTED');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TYPE pet_photo_visibility AS ENUM ('PRIVATE', 'FRIENDS', 'PUBLIC');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TYPE content_report_status AS ENUM ('PENDING', 'REVIEWED', 'ACTIONED', 'DISMISSED');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TYPE approval_status AS ENUM ('PENDING', 'APPROVED', 'REJECTED');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TYPE walk_request_status AS ENUM ('PENDING', 'ACCEPTED', 'REJECTED');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
 -- ---------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------
@@ -161,7 +181,24 @@ CREATE TABLE IF NOT EXISTS pets (
   created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE pets ADD COLUMN IF NOT EXISTS verification_status pet_verification_status NOT NULL DEFAULT 'UNVERIFIED';
+ALTER TABLE pets ADD COLUMN IF NOT EXISTS verification_media_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE pets ADD COLUMN IF NOT EXISTS detected_breed TEXT NOT NULL DEFAULT '';
+ALTER TABLE pets ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_pets_user ON pets(user_id);
+
+CREATE TABLE IF NOT EXISTS pet_photos (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  pet_id          UUID NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+  storage_key     TEXT NOT NULL,
+  url             TEXT NOT NULL,
+  caption         TEXT NOT NULL DEFAULT '',
+  visibility      pet_photo_visibility NOT NULL DEFAULT 'PRIVATE',
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_pet_photos_pet ON pet_photos(pet_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pet_photos_visibility ON pet_photos(visibility);
 
 -- ---------------------------------------------------------------------
 -- Marketplace: products are listed by any user (sellers) or by admins.
@@ -184,6 +221,9 @@ CREATE TABLE IF NOT EXISTS products (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE products ADD COLUMN IF NOT EXISTS approval_status approval_status NOT NULL DEFAULT 'PENDING';
+ALTER TABLE products ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS approved_by UUID REFERENCES users(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_products_status_created ON products(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_products_seller ON products(seller_id);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
@@ -249,6 +289,9 @@ CREATE TABLE IF NOT EXISTS care_services (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE care_services ADD COLUMN IF NOT EXISTS approval_status approval_status NOT NULL DEFAULT 'PENDING';
+ALTER TABLE care_services ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE care_services ADD COLUMN IF NOT EXISTS approved_by UUID REFERENCES users(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_services_provider ON care_services(provider_id);
 CREATE INDEX IF NOT EXISTS idx_services_active_cat ON care_services(is_active, category);
 
@@ -324,8 +367,31 @@ CREATE TABLE IF NOT EXISTS events (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE events ADD COLUMN IF NOT EXISTS approval_status approval_status NOT NULL DEFAULT 'PENDING';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS approved_by UUID REFERENCES users(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_events_published_start ON events(published, starts_at);
 CREATE INDEX IF NOT EXISTS idx_events_manager ON events(manager_id);
+
+CREATE TABLE IF NOT EXISTS vet_profiles (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  provider_id     UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  clinic_name     TEXT NOT NULL DEFAULT '',
+  description     TEXT NOT NULL DEFAULT '',
+  qualifications  TEXT NOT NULL DEFAULT '',
+  license_number  TEXT NOT NULL DEFAULT '',
+  city            TEXT NOT NULL DEFAULT '',
+  lat             DOUBLE PRECISION,
+  lng             DOUBLE PRECISION,
+  phone           TEXT NOT NULL DEFAULT '',
+  approval_status approval_status NOT NULL DEFAULT 'PENDING',
+  approved_at     TIMESTAMPTZ,
+  approved_by     UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_vet_profiles_approval ON vet_profiles(approval_status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vet_profiles_provider ON vet_profiles(provider_id);
 
 CREATE TABLE IF NOT EXISTS event_rsvps (
   event_id    UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -401,6 +467,27 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_match ON messages(match_id, created_at);
 
+CREATE TABLE IF NOT EXISTS walk_requests (
+  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  requester_user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pet_id                UUID REFERENCES pets(id) ON DELETE SET NULL,
+  proposed_time         TIMESTAMPTZ NOT NULL,
+  location_label        TEXT NOT NULL DEFAULT '',
+  status                walk_request_status NOT NULL DEFAULT 'PENDING',
+  match_id              UUID REFERENCES matches(id) ON DELETE SET NULL,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (requester_user_id <> target_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_walk_requests_requester ON walk_requests(requester_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_walk_requests_target ON walk_requests(target_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_walk_requests_status ON walk_requests(status);
+
+-- Existing live listings/events remain public after adding approval metadata.
+UPDATE products SET approval_status = 'APPROVED' WHERE status = 'ACTIVE' AND approval_status = 'PENDING';
+UPDATE care_services SET approval_status = 'APPROVED' WHERE is_active AND approval_status = 'PENDING';
+UPDATE events SET approval_status = 'APPROVED' WHERE published AND approval_status = 'PENDING';
+
 -- ---------------------------------------------------------------------
 -- Nutrition and activity
 -- ---------------------------------------------------------------------
@@ -461,13 +548,109 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS user_blocks (
+  blocker_id  UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id  UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (blocker_id, blocked_id),
+  CHECK (blocker_id <> blocked_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_blocks_blocker ON user_blocks(blocker_id);
+CREATE INDEX IF NOT EXISTS idx_user_blocks_blocked ON user_blocks(blocked_id);
+
+CREATE TABLE IF NOT EXISTS content_reports (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  reporter_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_type     TEXT NOT NULL CHECK (target_type IN ('USER', 'PET', 'MESSAGE', 'PRODUCT', 'EVENT', 'COMMENT')),
+  target_id       UUID NOT NULL,
+  reason          TEXT NOT NULL,
+  details         TEXT NOT NULL DEFAULT '',
+  status          content_report_status NOT NULL DEFAULT 'PENDING',
+  reviewer_id     UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  resolved_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_content_reports_reporter ON content_reports(reporter_id);
+CREATE INDEX IF NOT EXISTS idx_content_reports_target ON content_reports(target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_content_reports_status ON content_reports(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_content_reports_reviewer ON content_reports(reviewer_id);
+
+-- ---------------------------------------------------------------------
+-- Explicit account and pet deletion rules
+-- ---------------------------------------------------------------------
+DO $$
+BEGIN
+  ALTER TABLE addresses DROP CONSTRAINT IF EXISTS addresses_user_id_fkey;
+  ALTER TABLE pets DROP CONSTRAINT IF EXISTS pets_user_id_fkey;
+  ALTER TABLE products DROP CONSTRAINT IF EXISTS products_seller_id_fkey;
+  ALTER TABLE cart_items DROP CONSTRAINT IF EXISTS cart_items_user_id_fkey;
+  ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_buyer_id_fkey;
+  ALTER TABLE order_items DROP CONSTRAINT IF EXISTS order_items_seller_id_fkey;
+  ALTER TABLE care_services DROP CONSTRAINT IF EXISTS care_services_provider_id_fkey;
+  ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_service_id_fkey;
+  ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_provider_id_fkey;
+  ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_user_id_fkey;
+  ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_pet_id_fkey;
+  ALTER TABLE reviews DROP CONSTRAINT IF EXISTS reviews_booking_id_fkey;
+  ALTER TABLE reviews DROP CONSTRAINT IF EXISTS reviews_service_id_fkey;
+  ALTER TABLE reviews DROP CONSTRAINT IF EXISTS reviews_user_id_fkey;
+  ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_user_id_fkey;
+  ALTER TABLE event_rsvps DROP CONSTRAINT IF EXISTS event_rsvps_user_id_fkey;
+  ALTER TABLE park_checkins DROP CONSTRAINT IF EXISTS park_checkins_user_id_fkey;
+  ALTER TABLE park_checkins DROP CONSTRAINT IF EXISTS park_checkins_pet_id_fkey;
+  ALTER TABLE pet_greetings DROP CONSTRAINT IF EXISTS pet_greetings_from_pet_id_fkey;
+  ALTER TABLE pet_greetings DROP CONSTRAINT IF EXISTS pet_greetings_to_pet_id_fkey;
+  ALTER TABLE matches DROP CONSTRAINT IF EXISTS matches_pet_a_id_fkey;
+  ALTER TABLE matches DROP CONSTRAINT IF EXISTS matches_pet_b_id_fkey;
+  ALTER TABLE matches DROP CONSTRAINT IF EXISTS matches_user_a_id_fkey;
+  ALTER TABLE matches DROP CONSTRAINT IF EXISTS matches_user_b_id_fkey;
+  ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_sender_id_fkey;
+  ALTER TABLE meals DROP CONSTRAINT IF EXISTS meals_user_id_fkey;
+  ALTER TABLE meals DROP CONSTRAINT IF EXISTS meals_pet_id_fkey;
+  ALTER TABLE activities DROP CONSTRAINT IF EXISTS activities_user_id_fkey;
+  ALTER TABLE activities DROP CONSTRAINT IF EXISTS activities_pet_id_fkey;
+  ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_user_id_fkey;
+
+  ALTER TABLE addresses ADD CONSTRAINT addresses_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE pets ADD CONSTRAINT pets_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE products ADD CONSTRAINT products_seller_id_fkey FOREIGN KEY (seller_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE cart_items ADD CONSTRAINT cart_items_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE orders ADD CONSTRAINT orders_buyer_id_fkey FOREIGN KEY (buyer_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE order_items ADD CONSTRAINT order_items_seller_id_fkey FOREIGN KEY (seller_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE care_services ADD CONSTRAINT care_services_provider_id_fkey FOREIGN KEY (provider_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE bookings ADD CONSTRAINT bookings_service_id_fkey FOREIGN KEY (service_id) REFERENCES care_services(id) ON DELETE CASCADE;
+  ALTER TABLE bookings ADD CONSTRAINT bookings_provider_id_fkey FOREIGN KEY (provider_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE bookings ADD CONSTRAINT bookings_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE bookings ADD CONSTRAINT bookings_pet_id_fkey FOREIGN KEY (pet_id) REFERENCES pets(id) ON DELETE SET NULL;
+  ALTER TABLE reviews ADD CONSTRAINT reviews_booking_id_fkey FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE;
+  ALTER TABLE reviews ADD CONSTRAINT reviews_service_id_fkey FOREIGN KEY (service_id) REFERENCES care_services(id) ON DELETE CASCADE;
+  ALTER TABLE reviews ADD CONSTRAINT reviews_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE payments ADD CONSTRAINT payments_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE event_rsvps ADD CONSTRAINT event_rsvps_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE park_checkins ADD CONSTRAINT park_checkins_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE park_checkins ADD CONSTRAINT park_checkins_pet_id_fkey FOREIGN KEY (pet_id) REFERENCES pets(id) ON DELETE SET NULL;
+  ALTER TABLE pet_greetings ADD CONSTRAINT pet_greetings_from_pet_id_fkey FOREIGN KEY (from_pet_id) REFERENCES pets(id) ON DELETE CASCADE;
+  ALTER TABLE pet_greetings ADD CONSTRAINT pet_greetings_to_pet_id_fkey FOREIGN KEY (to_pet_id) REFERENCES pets(id) ON DELETE CASCADE;
+  ALTER TABLE matches ADD CONSTRAINT matches_pet_a_id_fkey FOREIGN KEY (pet_a_id) REFERENCES pets(id) ON DELETE CASCADE;
+  ALTER TABLE matches ADD CONSTRAINT matches_pet_b_id_fkey FOREIGN KEY (pet_b_id) REFERENCES pets(id) ON DELETE CASCADE;
+  ALTER TABLE matches ADD CONSTRAINT matches_user_a_id_fkey FOREIGN KEY (user_a_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE matches ADD CONSTRAINT matches_user_b_id_fkey FOREIGN KEY (user_b_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE messages ADD CONSTRAINT messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE meals ADD CONSTRAINT meals_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE meals ADD CONSTRAINT meals_pet_id_fkey FOREIGN KEY (pet_id) REFERENCES pets(id) ON DELETE CASCADE;
+  ALTER TABLE activities ADD CONSTRAINT activities_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE activities ADD CONSTRAINT activities_pet_id_fkey FOREIGN KEY (pet_id) REFERENCES pets(id) ON DELETE CASCADE;
+  ALTER TABLE notifications ADD CONSTRAINT notifications_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+END $$;
+
 -- ---------------------------------------------------------------------
 -- updated_at triggers
 -- ---------------------------------------------------------------------
 DO $$
 DECLARE t TEXT;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['users', 'pets', 'products', 'orders', 'care_services', 'bookings', 'payments', 'events', 'parks'] LOOP
+  FOREACH t IN ARRAY ARRAY['users', 'pets', 'pet_photos', 'products', 'orders', 'care_services', 'bookings', 'payments', 'events', 'parks', 'content_reports', 'vet_profiles'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS trg_%1$s_updated ON %1$s', t);
     EXECUTE format('CREATE TRIGGER trg_%1$s_updated BEFORE UPDATE ON %1$s FOR EACH ROW EXECUTE FUNCTION touch_updated_at()', t);
   END LOOP;

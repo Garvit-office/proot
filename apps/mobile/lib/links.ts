@@ -2,6 +2,7 @@ import type { Href } from "expo-router";
 
 /** Map an in-app link from the API (NotificationRecord.link) to a route in this app. */
 export function routeForLink(link: string): Href | null {
+  if (!link) return null;
   const path = link.split("?")[0].replace(/\/+$/, "") || "/";
   let m: RegExpMatchArray | null;
   if ((m = path.match(/^\/orders\/([^/]+)$/))) return { pathname: "/orders/[id]", params: { id: m[1] } };

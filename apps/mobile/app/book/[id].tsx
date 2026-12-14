@@ -32,8 +32,6 @@ export default function BookScreen() {
     }).catch(() => {});
   }, []);
 
-  useEffect(() => setSlot(null), [date]);
-
   async function book() {
     if (!slot) return setError("Pick a time.");
     if (!petId) return setError("Choose which dog this is for.");
@@ -57,13 +55,13 @@ export default function BookScreen() {
   if (!s) return <ErrorState message={service.error || "Service not found."} onRetry={service.reload} />;
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: "transparent" }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <ScrollView style={ui.page} contentContainerStyle={ui.content} keyboardShouldPersistTaps="handled">
         <Text style={ui.title}>{s.title}</Text>
         <Text style={ui.meta}>{s.provider.name} · {formatDuration(s.durationMin)} · {rupees(s.pricePaise)}</Text>
 
         <SectionLabel>1 · Day</SectionLabel>
-        <Pills options={days.map((d) => d.key)} value={date} onChange={setDate} labels={Object.fromEntries(days.map((d) => [d.key, d.label]))} />
+        <Pills options={days.map((d) => d.key)} value={date} onChange={(d) => { setDate(d); setSlot(null); }} labels={Object.fromEntries(days.map((d) => [d.key, d.label]))} />
 
         <SectionLabel style={{ marginTop: 12 }}>2 · Time</SectionLabel>
         {slots.loading ? <Loading /> : slots.error ? <ErrorState message={slots.error} onRetry={slots.reload} /> : null}

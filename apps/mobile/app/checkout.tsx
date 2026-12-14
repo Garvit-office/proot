@@ -1,6 +1,6 @@
 import { rupees, type AddressInput, type AddressRecord, type CheckoutInput } from "@proot/shared";
 import { router } from "expo-router";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { addressLines, addressProblem, AddressForm, blankAddress } from "@/components/AddressForm";
 import { Button, c, Card, ErrorState, Line, Loading, Notice, r, Screen, SectionLabel, ui } from "@/components/ui";
@@ -14,18 +14,15 @@ export default function CheckoutScreen() {
   const { setCartCount } = useRealtime();
   const cart = useResource(() => api.getCart(), []);
   const addresses = useResource<AddressRecord[]>(() => api.listAddresses(), []);
-  const [selected, setSelected] = useState<string | "new" | null>(null);
+  const [picked, setSelected] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<AddressInput>(() => blankAddress(user?.name, user?.phone, user?.city));
   const [save, setSave] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   // Default to the default address, or the new-address form when there are none.
-  useEffect(() => {
-    if (selected !== null || !addresses.data) return;
-    const preferred = addresses.data.find((a) => a.isDefault) ?? addresses.data[0];
-    setSelected(preferred ? preferred.id : "new");
-  }, [addresses.data, selected]);
+  const preferred = addresses.data?.find((a) => a.isDefault) ?? addresses.data?.[0];
+  const selected = picked ?? (addresses.data ? preferred?.id ?? "new" : null);
 
   async function placeOrder() {
     let body: CheckoutInput;

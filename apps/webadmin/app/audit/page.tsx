@@ -8,7 +8,7 @@ import { relative } from '../../lib/format';
 import { TableState } from '../../lib/ui';
 import { api, useApiError } from '../../lib/session';
 
-const actionTone: Record<string, string> = { user: 'brand', pet: 'good', event: 'warn', product: 'warn', order: 'brand', service: 'good', booking: 'good', park: 'good', payment: 'brand' };
+const actionTone: Record<string, string> = { user: 'brand', pet: 'good', event: 'warn', product: 'warn', order: 'brand', service: 'good', booking: 'good', park: 'good', payment: 'brand', content: 'warn' };
 
 export default function AuditPage() {
   return <RequireRole allowed={isAdmin}><Audit /></RequireRole>;

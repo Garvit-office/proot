@@ -3,12 +3,11 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { canManageEvents, isAdmin, ROLE_LABELS, svgDataUri, wordmarkSvg, type Role } from '@proot/shared';
+import { canManageEvents, canOfferCare, isAdmin, ROLE_LABELS, svgDataUri, wordmarkSvg, type Role } from '@proot/shared';
 import { useSession } from '../lib/session';
 import { Icon, type IconName } from './Icon';
 
 const logo = svgDataUri(wordmarkSvg('dark'));
-const WEBUSER_URL = process.env.NEXT_PUBLIC_WEBUSER_URL ?? 'http://localhost:3000';
 
 type NavItem = { href: string; label: string; icon: IconName; allowed: (role: Role) => boolean };
 
@@ -19,6 +18,11 @@ export const NAV: NavItem[] = [
   { href: '/orders', label: 'Orders', icon: 'box', allowed: isAdmin },
   { href: '/care', label: 'Care', icon: 'care', allowed: isAdmin },
   { href: '/parks', label: 'Parks', icon: 'tree', allowed: isAdmin },
+  { href: '/reports', label: 'Reports', icon: 'shield', allowed: isAdmin },
+  { href: '/approvals', label: 'Approvals', icon: 'shield', allowed: isAdmin },
+  { href: '/partner/commerce', label: 'Commerce', icon: 'bag', allowed: (role) => isAdmin(role) || canOfferCare(role) },
+  { href: '/partner/vet', label: 'Vet Portal', icon: 'care', allowed: (role) => isAdmin(role) || canOfferCare(role) },
+  { href: '/partner/events', label: 'My Events', icon: 'flag', allowed: (role) => isAdmin(role) || canManageEvents(role) },
   { href: '/events', label: 'Events', icon: 'flag', allowed: canManageEvents },
   { href: '/audit', label: 'Audit', icon: 'shield', allowed: isAdmin },
 ];
@@ -30,19 +34,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
   if (status === 'loading') return <div className="center-screen"><span className="spinner" aria-label="Loading" /></div>;
   if (status === 'guest' || !user) return <LoginScreen />;
 
-  if (!canManageEvents(user.role)) {
+  if (!canManageEvents(user.role) && !canOfferCare(user.role) && !isAdmin(user.role)) {
     return (
       <div className="center-screen">
         <div className="auth-card">
           <img src={svgDataUri(wordmarkSvg('light'))} alt="Proot" className="auth-logo" />
           <h1>No console access</h1>
           <p className="muted">{user.email} is a {ROLE_LABELS[user.role].toLowerCase()}. The console is for event managers and admins — ask an admin to change your role.</p>
-          {user.role === 'PROVIDER' && (
-            <p className="note">
-              Care providers manage their services and bookings in the Proot app.{' '}
-              <a className="link" href={`${WEBUSER_URL}/provider/bookings`}>Open provider bookings <Icon name="external" size={13} /></a>
-            </p>
-          )}
           <button className="button block" onClick={signOut}>Sign in as someone else</button>
         </div>
       </div>

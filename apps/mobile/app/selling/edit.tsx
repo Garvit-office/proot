@@ -102,7 +102,7 @@ export default function EditListingScreen() {
   if (loadError) return <ErrorState message={loadError} />;
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: "transparent" }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <Stack.Screen options={{ title: id ? "Edit listing" : "New listing" }} />
       <ScrollView style={ui.page} contentContainerStyle={ui.content} keyboardShouldPersistTaps="handled">
         <SectionLabel style={{ marginTop: 0 }}>Photos · {form.images.length}/{MAX_PRODUCT_IMAGES}</SectionLabel>

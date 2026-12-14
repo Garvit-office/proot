@@ -74,7 +74,7 @@ productsRouter.get('/products', authOptional, h<AuthedRequest>(async (req, res) 
   const select = productSelect(p, near);
   const where: string[] = [];
   if (mine) where.push(`p.seller_id = ${p.add(req.user!.id)}`);
-  else where.push(`p.status = 'ACTIVE'`, 'u.is_active');
+  else where.push(`p.status = 'ACTIVE'`, `p.approval_status = 'APPROVED'`, 'u.is_active');
   if (qy.q) where.push(`(p.title ILIKE ${p.add(likePattern(qy.q))} OR p.description ILIKE $${p.values.length})`);
   if (qy.category) where.push(`p.category = ${p.add(qy.category)}`);
   if (qy.sellerId) where.push(`p.seller_id = ${p.add(qy.sellerId)}`);
@@ -101,7 +101,10 @@ productsRouter.get('/products/:id', authOptional, h<AuthedRequest>(async (req, r
   const near = req.user?.lat != null ? { lat: req.user.lat, lng: req.user.lng! } : undefined;
   const row = await one(`${productSelect(p, near)} WHERE p.id = ${p.add(idParam(req))}`, p.values);
   // Drafts and removed listings are only visible to their seller and admins.
-  if (!row || (row.status !== 'ACTIVE' && row.status !== 'SOLD_OUT' && !isOwnerOrAdmin(req, row.seller_id))) throw notFound('Listing not found.');
+  if (!row || (
+    (row.status !== 'ACTIVE' && row.status !== 'SOLD_OUT')
+    || row.approval_status !== 'APPROVED'
+  ) && !isOwnerOrAdmin(req, row.seller_id)) throw notFound('Listing not found.');
   res.json(toProduct(row));
 }));
 

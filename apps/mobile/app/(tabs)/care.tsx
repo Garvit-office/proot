@@ -3,7 +3,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { TextInput } from "react-native";
 import { ServiceCard } from "@/components/ServiceCard";
-import { c, Empty, ErrorState, Loading, NavRow, PageHead, Pills, Screen, ui } from "@/components/ui";
+import { c, Empty, ErrorState, Loading, NavRow, PageHead, Pills, Screen, Segmented, ui } from "@/components/ui";
 import { useResource } from "@/lib/hooks";
 import { api, useNear, useSession } from "@/lib/session";
 
@@ -28,6 +28,11 @@ export default function CareScreen() {
 
   return (
     <Screen onRefresh={list.reload}>
+      <Segmented
+        options={["Shop", "Care"] as const}
+        value="Care"
+        onChange={(section) => router.push(section === "Shop" ? "/shop" : "/care")}
+      />
       <PageHead eyebrow="Care" title="Help that comes to the door." lede="Walks, grooming, training, and vet visits from people nearby." />
       <NavRow title="Your bookings" meta="Pay, cancel, or review" onPress={() => router.push("/bookings")} />
       {canOfferCare(user?.role) ? (

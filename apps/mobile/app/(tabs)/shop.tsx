@@ -1,8 +1,8 @@
-import { formatDistance, PRODUCT_CATEGORIES, rupees, type Page, type Product, type ProductCategory, type ProductQuery } from "@proot/shared";
+import { CARE_CATEGORIES, formatDistance, formatDuration, PRODUCT_CATEGORIES, rupees, type CareCategory, type CareService, type Page, type Product, type ProductCategory, type ProductQuery } from "@proot/shared";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { Badge, c, Card, Chip, Empty, ErrorState, fonts, Loading, PageHead, Photo, Pills, r, Screen, SmallButton, ui } from "@/components/ui";
+import { Badge, c, Card, Chip, Empty, ErrorState, fonts, Loading, PageHead, Photo, Pills, r, Screen, Segmented, SmallButton, ui } from "@/components/ui";
 import { useResource } from "@/lib/hooks";
 import { useRealtime, useRealtimeEvent } from "@/lib/realtime";
 import { api, useNear } from "@/lib/session";
@@ -21,10 +21,20 @@ export default function ShopScreen() {
   const [category, setCategory] = useState<ProductCategory | typeof ALL>(ALL);
   const [sort, setSort] = useState<Sort>("new");
   const [more, setMore] = useState(false);
+  const [section, setSection] = useState<"Shop" | "Care">("Shop");
+  const [careCategory, setCareCategory] = useState<CareCategory | typeof ALL>(ALL);
 
   const list = useResource<Page<Product>>(
     () => api.listProducts({ q: search || undefined, category: category === ALL ? undefined : category, sort, limit: PAGE, ...(near ?? {}) }),
     [search, category, sort, near?.lat, near?.lng],
+  );
+  const care = useResource<CareService[]>(
+    () => api.listServices({
+      category: careCategory === ALL ? undefined : careCategory,
+      sort: near ? "distance" : "rating",
+      ...(near ?? {}),
+    }),
+    [careCategory, near?.lat, near?.lng],
   );
 
   useRealtimeEvent("product:updated", (p) => {
@@ -51,7 +61,16 @@ export default function ShopScreen() {
 
   return (
     <Screen onRefresh={list.reload}>
-      <PageHead eyebrow="Shop" title="Fewer, better things." lede="New and pre-loved essentials from people nearby." />
+      <Segmented
+        options={["Shop", "Care"] as const}
+        value={section}
+        onChange={setSection}
+      />
+      <PageHead
+        eyebrow={section}
+        title={section === "Shop" ? "Fewer, better things." : "Care, close to home."}
+        lede={section === "Shop" ? "New and pre-loved essentials from people nearby." : "Approved walks, grooming, boarding, sitting and vet care nearby."}
+      />
 
       <View style={styles.actions}>
         <Pressable style={styles.action} onPress={() => router.push("/cart")} accessibilityRole="button">
@@ -65,6 +84,51 @@ export default function ShopScreen() {
           <Text style={styles.actionText}>Sell</Text>
         </Pressable>
       </View>
+
+      {section === "Care" ? (
+        <>
+          <Pills
+            options={[ALL, ...CARE_CATEGORIES] as const}
+            value={careCategory}
+            onChange={setCareCategory}
+          />
+          {care.loading ? <Loading /> : care.error && !care.data ? <ErrorState message={care.error} onRetry={care.reload} /> : null}
+          {care.data?.length === 0 ? <Empty title="No approved care listed nearby." text="Try another category or location." /> : null}
+          {care.data?.map((service) => (
+            <Pressable
+              key={service.id}
+              onPress={() => router.push({ pathname: "/service/[id]", params: { id: service.id } })}
+              accessibilityRole="button"
+            >
+              <Card>
+                <View>
+                  <Photo uri={service.imageUrl} style={ui.cardImage} label={service.category} />
+                  <Chip style={ui.overlayChip}>{service.category}</Chip>
+                </View>
+                <View style={ui.cardBody}>
+                  <Text style={ui.title}>{service.title}</Text>
+                  <Text style={ui.meta}>
+                    {[service.provider.name, formatDistance(service.distanceKm), service.city].filter(Boolean).join(" · ")}
+                  </Text>
+                  <Text style={ui.body} numberOfLines={3}>{service.description}</Text>
+                  <View style={ui.cardFoot}>
+                    <Text style={ui.price}>{rupees(service.pricePaise)}</Text>
+                    <Text style={ui.meta}>{formatDuration(service.durationMin)}</Text>
+                  </View>
+                  <View style={ui.row}>
+                    <SmallButton
+                      label="View & Book"
+                      tone="brand"
+                      onPress={() => router.push({ pathname: "/book/[id]", params: { id: service.id } })}
+                    />
+                  </View>
+                </View>
+              </Card>
+            </Pressable>
+          ))}
+        </>
+      ) : (
+      <>
 
       <TextInput
         value={q}
@@ -90,6 +154,8 @@ export default function ShopScreen() {
           <SmallButton label={more ? "Loading…" : "Load more"} onPress={loadMore} disabled={more} />
         </View>
       ) : null}
+      </>
+      )}
     </Screen>
   );
 }

@@ -107,6 +107,79 @@ export async function expireUnpaidBookings() {
 
 export const careRouter = Router();
 
+const vetProfileSchema = z.object({
+  clinicName: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(2000).default(''),
+  qualifications: z.string().trim().max(500).default(''),
+  licenseNumber: z.string().trim().min(1).max(80),
+  city: z.string().trim().max(80).optional(),
+  lat: z.number().min(-90).max(90).nullable().optional(),
+  lng: z.number().min(-180).max(180).nullable().optional(),
+  phone: z.string().trim().regex(/^$|^[+\d][\d\s()-]{5,19}$/).default(''),
+});
+
+careRouter.get('/vet/profile', authRequired, requireRole('PROVIDER', 'ADMIN'), h<AuthedRequest>(async (req, res) => {
+  const row = await one('SELECT * FROM vet_profiles WHERE provider_id = $1', [req.user!.id]);
+  if (!row) return res.json(null);
+  res.json({
+    id: row.id,
+    providerId: row.provider_id,
+    clinicName: row.clinic_name,
+    description: row.description,
+    qualifications: row.qualifications,
+    licenseNumber: row.license_number,
+    city: row.city,
+    lat: row.lat,
+    lng: row.lng,
+    phone: row.phone,
+    approvalStatus: row.approval_status,
+    approvedAt: row.approved_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  });
+}));
+
+careRouter.post('/vet/profile', authRequired, requireRole('PROVIDER', 'ADMIN'), h<AuthedRequest>(async (req, res) => {
+  const body = parse(vetProfileSchema, req.body);
+  const row = await one(
+    `INSERT INTO vet_profiles (provider_id, clinic_name, description, qualifications, license_number, city, lat, lng, phone, approval_status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'PENDING')
+     ON CONFLICT (provider_id) DO UPDATE SET
+       clinic_name=EXCLUDED.clinic_name,
+       description=EXCLUDED.description,
+       qualifications=EXCLUDED.qualifications,
+       license_number=EXCLUDED.license_number,
+       city=EXCLUDED.city,
+       lat=EXCLUDED.lat,
+       lng=EXCLUDED.lng,
+       phone=EXCLUDED.phone,
+       approval_status='PENDING',
+       approved_at=NULL,
+       approved_by=NULL,
+       updated_at=now()
+     RETURNING *`,
+    [req.user!.id, body.clinicName, body.description, body.qualifications, body.licenseNumber,
+      body.city ?? '', body.lat ?? null, body.lng ?? null, body.phone],
+  );
+  await audit(req.user!.id, 'vet.profile_update', `Submitted vet profile ${body.clinicName}`);
+  res.status(201).json({
+    id: row.id,
+    providerId: row.provider_id,
+    clinicName: row.clinic_name,
+    description: row.description,
+    qualifications: row.qualifications,
+    licenseNumber: row.license_number,
+    city: row.city,
+    lat: row.lat,
+    lng: row.lng,
+    phone: row.phone,
+    approvalStatus: row.approval_status,
+    approvedAt: row.approved_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  });
+}));
+
 careRouter.get('/care/services', authOptional, h<AuthedRequest>(async (req, res) => {
   const qy = parse(geoQuery.extend({
     q: z.string().trim().max(100).optional(),
@@ -122,7 +195,7 @@ careRouter.get('/care/services', authOptional, h<AuthedRequest>(async (req, res)
   const where: string[] = [];
   const select = serviceSelect(p, near);
   if (mine) where.push(`s.provider_id = ${p.add(req.user!.id)}`);
-  else where.push('s.is_active', 'u.is_active');
+  else where.push('s.is_active', `s.approval_status = 'APPROVED'`, 'u.is_active');
   if (qy.q) where.push(`(s.title ILIKE ${p.add(likePattern(qy.q))} OR s.description ILIKE $${p.values.length} OR u.name ILIKE $${p.values.length})`);
   if (qy.category) where.push(`s.category = ${p.add(qy.category)}`);
   if (qy.providerId) where.push(`s.provider_id = ${p.add(qy.providerId)}`);
@@ -139,8 +212,13 @@ careRouter.get('/care/services', authOptional, h<AuthedRequest>(async (req, res)
 
 careRouter.get('/care/services/:id', authOptional, h<AuthedRequest>(async (req, res) => {
   const near = req.user?.lat != null ? { lat: req.user.lat, lng: req.user.lng! } : undefined;
+  const approval = await one('SELECT is_active, approval_status, provider_id FROM care_services WHERE id = $1', [idParam(req)]);
+  if (!approval || (
+    (!approval.is_active || approval.approval_status !== 'APPROVED')
+    && !isOwnerOrAdmin(req, approval.provider_id)
+  )) throw notFound('Service not found.');
   const service = await loadService(idParam(req), near);
-  if (!service || (!service.isActive && !isOwnerOrAdmin(req, service.provider.id))) throw notFound('Service not found.');
+  if (!service) throw notFound('Service not found.');
   const reviews = await query(
     `SELECT r.*, u.name AS user_name, u.avatar_image_id AS user_avatar FROM reviews r JOIN users u ON u.id = r.user_id
      WHERE r.service_id = $1 ORDER BY r.created_at DESC LIMIT 30`,
@@ -151,8 +229,8 @@ careRouter.get('/care/services/:id', authOptional, h<AuthedRequest>(async (req, 
 
 careRouter.get('/care/services/:id/slots', h(async (req, res) => {
   const { date } = parse(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.') }), req.query);
-  const service = await one('SELECT id, provider_id, duration_min, is_active FROM care_services WHERE id = $1', [idParam(req)]);
-  if (!service || !service.is_active) throw notFound('Service not found.');
+  const service = await one('SELECT id, provider_id, duration_min, is_active, approval_status FROM care_services WHERE id = $1', [idParam(req)]);
+  if (!service || !service.is_active || service.approval_status !== 'APPROVED') throw notFound('Service not found.');
   const rows = await query(
     `WITH candidates AS (
        SELECT gs AS starts_at, gs + make_interval(mins => $3) AS ends_at
@@ -176,8 +254,8 @@ careRouter.post('/care/services', authRequired, requireRole('PROVIDER', 'ADMIN')
   const user = await one('SELECT city, lat, lng FROM users WHERE id = $1', [req.user!.id]);
   const [imageId, imageUrl] = (await resolveImageField(body.image, req.user!.id)) ?? [null, null];
   const row = await one(
-    `INSERT INTO care_services (provider_id, title, category, description, price_paise, duration_min, image_id, image_url, city, lat, lng, service_radius_km, is_active)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+    `INSERT INTO care_services (provider_id, title, category, description, price_paise, duration_min, image_id, image_url, city, lat, lng, service_radius_km, is_active, approval_status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'PENDING') RETURNING id`,
     [req.user!.id, body.title, body.category, body.description, body.pricePaise, body.durationMin, imageId, imageUrl,
       body.city ?? user.city, body.lat === undefined ? user.lat : body.lat, body.lng === undefined ? user.lng : body.lng, body.serviceRadiusKm ?? 10, body.isActive ?? true],
   );
@@ -193,7 +271,7 @@ careRouter.patch('/care/services/:id', authRequired, requireRole('PROVIDER', 'AD
   const image = await resolveImageField(body.image, existing.provider_id);
   await query(
     `UPDATE care_services SET title=$2, category=$3, description=$4, price_paise=$5, duration_min=$6, image_id=$7, image_url=$8,
-       city=$9, lat=$10, lng=$11, service_radius_km=$12, is_active=$13 WHERE id=$1`,
+       city=$9, lat=$10, lng=$11, service_radius_km=$12, is_active=$13, approval_status='PENDING', approved_at=NULL, approved_by=NULL WHERE id=$1`,
     [existing.id, body.title ?? existing.title, body.category ?? existing.category, body.description ?? existing.description,
       body.pricePaise ?? existing.price_paise, body.durationMin ?? existing.duration_min,
       image ? image[0] : existing.image_id, image ? image[1] : existing.image_url,
@@ -236,7 +314,7 @@ careRouter.post('/bookings', authRequired, h<AuthedRequest>(async (req, res) => 
   if (startsAt.getTime() < Date.now() + 60 * 60 * 1000) throw badRequest('Pick a time at least an hour from now.');
 
   const { bookingId, payment } = await tx(async (db) => {
-    const service = await one('SELECT * FROM care_services WHERE id = $1 AND is_active', [body.serviceId], db);
+    const service = await one("SELECT * FROM care_services WHERE id = $1 AND is_active AND approval_status = 'APPROVED'", [body.serviceId], db);
     if (!service) throw notFound('This service isn’t taking bookings.');
     if (service.provider_id === user.id) throw badRequest('You can’t book your own service.');
     const pet = await one('SELECT id, name FROM pets WHERE id = $1 AND user_id = $2', [body.petId, user.id], db);

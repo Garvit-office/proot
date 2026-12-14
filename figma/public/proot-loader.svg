@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="578 106 574 450" role="img" aria-label="Proot dog mark">
+  <style>
+    .ear { animation: wiggle 1.9s ease-in-out infinite; }
+    .left { transform-origin: 655px 211px; }
+    .right { transform-origin: 1075px 211px; animation-direction: reverse; }
+    .eyes { transform-origin: 865px 306px; animation: blink 1.9s ease-in-out infinite; }
+    .pupils { animation: glance 1.9s ease-in-out infinite; }
+    .tongue { transform-origin: 865px 482px; animation: pant 1.9s ease-in-out infinite; }
+    @keyframes wiggle { 0%, 42%, 100% { transform: rotate(0); } 14% { transform: rotate(10deg); } 28% { transform: rotate(-6deg); } }
+    @keyframes blink { 0%, 51%, 63%, 100% { transform: scaleY(1); } 57% { transform: scaleY(.08); } }
+    @keyframes glance { 0%, 100% { transform: translateX(0); } 32%, 48% { transform: translateX(-18px); } 70%, 83% { transform: translateX(7px); } }
+    @keyframes pant { 0%, 100% { transform: scaleY(1); } 24%, 65% { transform: scaleY(.82); } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+  <g fill="#f47c48">
+    <path class="ear left" d="M620 250c-51-3-4-100 40-111 58-15 45 57-7 100-12 10-23 12-33 11Z"/>
+    <path class="ear right" d="M1110 250c51-3 4-100-40-111-58-15-45 57 7 100 12 10 23 12 33 11Z"/>
+    <path class="tongue" d="M848 487q17-7 34 0-1 37-17 37t-17-37Z"/>
+  </g>
+  <g fill="#fcf5eb" stroke="#1b4958" stroke-width="45">
+    <circle cx="730" cy="318" r="105"/>
+    <circle cx="1000" cy="318" r="105"/>
+  </g>
+  <g class="eyes">
+    <g class="pupils" fill="#1b4958">
+      <circle cx="745" cy="306" r="44"/>
+      <circle cx="1015" cy="306" r="44"/>
+      <circle cx="760" cy="289" r="13.5" fill="#fff"/>
+      <circle cx="1030" cy="289" r="13.5" fill="#fff"/>
+    </g>
+  </g>
+  <path d="M833 412q32-17 64 0-1 30-32 42-31-12-32-42Z" fill="#1b4958"/>
+  <path d="M865 448v22m-42 12q22 12 42-12 20 24 42 12" fill="none" stroke="#1b4958" stroke-width="12" stroke-linecap="round"/>
+</svg>

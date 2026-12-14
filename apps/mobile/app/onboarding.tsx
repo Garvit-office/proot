@@ -42,7 +42,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PetAvatar } from "@/components/ProfileDrawer";
 import { Button, c, Chip, fonts, Mark, r, ui } from "@/components/ui";
 import { pickPetPhoto } from "@/lib/photo";
-import { useSession } from "@/lib/session";
+import { api, useSession } from "@/lib/session";
 
 const STEP_IDS = ONBOARDING_STEPS.map((s) => s.id);
 
@@ -64,11 +64,17 @@ export default function OnboardingScreen() {
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [saved, setSaved] = useState<PetRecord | null>(null);
+  const [verificationStatus, setVerificationStatus] = useState<"UNVERIFIED" | "PENDING" | "VERIFIED" | "REJECTED">("UNVERIFIED");
+  const [verifying, setVerifying] = useState(false);
 
   // Signing in to an account that already has a dog skips straight to the app.
   useEffect(() => {
-    if (onboarded && !editId && !addingAnother && !saved) router.replace("/");
+    if (onboarded && !editId && !addingAnother && !saved) router.replace("/tracker");
   }, [onboarded, editId, addingAnother, saved]);
+
+  function doLater() {
+    router.replace("/tracker");
+  }
 
   const update: Update = (key, value) => {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -108,11 +114,44 @@ export default function OnboardingScreen() {
     setSaving(true);
     setSubmitError("");
     try {
-      setSaved(await savePet(draftToInput(draft), editing?.id));
+      const savedPet = await savePet(draftToInput(draft), editing?.id);
+      setSaved(savedPet);
+      setVerificationStatus(savedPet.verificationStatus ?? "UNVERIFIED");
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : "Something went wrong. Try again.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function submitVerification() {
+    if (!saved) return;
+    setVerifying(true);
+    setSubmitError("");
+    try {
+      const photo = await pickPetPhoto("camera");
+      if (!photo) return;
+      const blob = await (await fetch(photo)).blob();
+      if (blob.size > 10 * 1024 * 1024) {
+        throw new Error("Photo is larger than 10 MB. Choose a smaller image.");
+      }
+      const presigned = await api.presignUpload({
+        purpose: "pet_verification",
+        contentType: "image/jpeg",
+        petId: saved.id,
+      });
+      const uploaded = await fetch(presigned.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": "image/jpeg" },
+        body: blob,
+      });
+      if (!uploaded.ok) throw new Error("Couldn’t upload the verification photo.");
+      const result = await api.submitPetVerification(saved.id, { verificationMediaKey: presigned.key });
+      setVerificationStatus(result.verificationStatus);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "Couldn’t submit verification.");
+    } finally {
+      setVerifying(false);
     }
   }
 
@@ -127,14 +166,29 @@ export default function OnboardingScreen() {
       <View style={[styles.center, { padding: 28, gap: 12 }]}>
         <Stack.Screen options={{ headerShown: false }} />
         <PetAvatar pet={saved} size={104} />
+        <Chip tone={verificationStatus === "VERIFIED" ? "good" : verificationStatus === "REJECTED" ? "bad" : verificationStatus === "PENDING" ? "warn" : "neutral"}>
+          Pet verification: {verificationStatus}
+        </Chip>
         <Text style={[ui.h1, { textAlign: "center" }]}>
           {editId ? `${saved.name}’s profile is updated.` : `Welcome to the block, ${saved.name}.`}
         </Text>
         <Text style={[ui.lede, { textAlign: "center" }]}>
           {editId ? "Changes are live across Proot." : "Tap the avatar in the top-right any time to see their profile."}
         </Text>
+        {submitError ? <Text style={styles.alert} accessibilityRole="alert">{submitError}</Text> : null}
+        {verificationStatus !== "VERIFIED" ? (
+          <View style={[ui.row, { alignSelf: "stretch" }]}>
+            <Button
+              variant="secondary"
+              label={verifying ? "Uploading…" : verificationStatus === "PENDING" ? "Verification Pending" : "Request Pet Verification"}
+              onPress={submitVerification}
+              disabled={verifying || verificationStatus === "PENDING"}
+            />
+          </View>
+        ) : null}
         <View style={[ui.row, { alignSelf: "stretch", marginTop: 12 }]}>
-          <Button label="Go to home" onPress={() => (router.canGoBack() && (editId || addingAnother) ? router.back() : router.replace("/"))} />
+          <Button label="Go to Tracker" onPress={() => (router.canGoBack() && (editId || addingAnother) ? router.replace("/tracker") : router.replace("/tracker"))} />
+          <Button variant="secondary" label="Do later" onPress={doLater} />
         </View>
       </View>
     );
@@ -150,7 +204,7 @@ export default function OnboardingScreen() {
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: "transparent" }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <Stack.Screen options={{ title: editing ? `Edit ${editing.name}` : "Set up your dog", headerBackVisible: Boolean(canLeave), gestureEnabled: Boolean(canLeave) }} />
       <View style={styles.progress} accessibilityLabel={`Step ${index + 1} of ${STEP_IDS.length}`}>
         {STEP_IDS.map((id, i) => (
@@ -173,6 +227,7 @@ export default function OnboardingScreen() {
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+        <Button variant="secondary" label="Do later" onPress={doLater} />
         {index > 0 || canLeave ? <Button variant="secondary" label="Back" onPress={back} /> : null}
         {step === "health" ? <Button variant="secondary" label="Skip" onPress={() => go("routine")} /> : null}
         <Button
@@ -456,6 +511,10 @@ function AccountStep() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  function doLater() {
+    router.replace("/tracker");
+  }
+
   async function submit() {
     if (mode === "signup" && !name.trim()) return setError("Add your name.");
     if (!/^\S+@\S+\.\S+$/.test(email.trim())) return setError("Enter a valid email.");
@@ -473,7 +532,7 @@ function AccountStep() {
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: "transparent" }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <Stack.Screen options={{ headerShown: false }} />
       <ScrollView contentContainerStyle={[ui.content, { paddingTop: 72 }]} keyboardShouldPersistTaps="handled">
         <Mark size={64} />
@@ -502,6 +561,7 @@ function AccountStep() {
         {error ? <Text style={styles.alert} accessibilityRole="alert">{error}</Text> : null}
         <View style={[ui.row, { marginTop: 4 }]}>
           <Button label={busy ? "One moment…" : mode === "signup" ? "Create account" : "Sign in"} onPress={submit} disabled={busy} />
+          <Button variant="secondary" label="Do later" onPress={doLater} />
         </View>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 24 }}>
           <Chip tone="good">Vetted local pros</Chip>
@@ -514,8 +574,8 @@ function AccountStep() {
 }
 
 const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: c.bg },
-  progress: { flexDirection: "row", gap: 4, paddingHorizontal: 20, paddingVertical: 8, backgroundColor: c.bg },
+  center: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: "transparent" },
+  progress: { flexDirection: "row", gap: 4, paddingHorizontal: 20, paddingVertical: 8, backgroundColor: "transparent" },
   bar: { flex: 1, height: 4, borderRadius: 2, backgroundColor: c.line },
   footer: {
     flexDirection: "row",

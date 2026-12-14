@@ -1,9 +1,9 @@
 // Proot logo artwork as SVG strings, so web (<img>/inline) and mobile (react-native-svg)
 // render the exact same geometry. Source: brand/proot_primary_transparent.svg.
 export const brandColors = {
-  teal: "#1E4D5C",
-  orange: "#F2804B",
-  cream: "#FDF5EC",
+  teal: "#1B4958",
+  orange: "#F47C48",
+  cream: "#FCF5EB",
   white: "#FFFFFF",
 } as const;
 

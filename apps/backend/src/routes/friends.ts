@@ -79,6 +79,142 @@ async function requireMatch(userId: string, matchId: string) {
 
 export const friendsRouter = Router();
 
+friendsRouter.post('/map/walk-requests', authRequired, h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({
+    targetUserId: z.string().uuid(),
+    petId: z.string().uuid(),
+    proposedTime: z.string().datetime({ offset: true }),
+    locationLabel: z.string().trim().min(1).max(160),
+  }), req.body);
+  if (body.targetUserId === req.user!.id) throw badRequest('You cannot send a walk request to yourself.');
+  if (new Date(body.proposedTime).getTime() <= Date.now()) throw badRequest('Choose a future proposed time.');
+  const pet = await one('SELECT id FROM pets WHERE id = $1 AND user_id = $2', [body.petId, req.user!.id]);
+  if (!pet) throw notFound('Pet not found.');
+  const target = await one('SELECT id FROM users WHERE id = $1 AND is_active', [body.targetUserId]);
+  if (!target) throw notFound('Nearby user not found.');
+  const existing = await one(
+    `SELECT id FROM walk_requests
+     WHERE requester_user_id = $1 AND target_user_id = $2 AND status = 'PENDING'`,
+    [req.user!.id, body.targetUserId],
+  );
+  if (existing) throw badRequest('A pending walk request already exists.');
+  const row = await one(
+    `INSERT INTO walk_requests (requester_user_id, target_user_id, pet_id, proposed_time, location_label)
+     VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+    [req.user!.id, body.targetUserId, body.petId, new Date(body.proposedTime), body.locationLabel],
+  );
+  await notify(body.targetUserId, {
+    type: 'walk.request',
+    title: 'New walk request',
+    body: `${req.user!.name} proposed a walk at ${body.locationLabel}.`,
+    link: '/social',
+  });
+  res.status(201).json({
+    id: row.id,
+    requesterUserId: row.requester_user_id,
+    targetUserId: row.target_user_id,
+    petId: row.pet_id,
+    proposedTime: row.proposed_time,
+    locationLabel: row.location_label,
+    status: row.status,
+    matchId: row.match_id,
+    createdAt: row.created_at,
+  });
+}));
+
+friendsRouter.get('/map/walk-requests', authRequired, h<AuthedRequest>(async (req, res) => {
+  const rows = await query(
+    `SELECT w.*,
+            ru.name AS requester_name, tu.name AS target_name,
+            p.name AS pet_name
+     FROM walk_requests w
+     JOIN users ru ON ru.id = w.requester_user_id
+     JOIN users tu ON tu.id = w.target_user_id
+     LEFT JOIN pets p ON p.id = w.pet_id
+     WHERE w.requester_user_id = $1 OR w.target_user_id = $1
+     ORDER BY w.created_at DESC`,
+    [req.user!.id],
+  );
+  res.json(rows.map((row) => ({
+    id: row.id,
+    requesterUserId: row.requester_user_id,
+    targetUserId: row.target_user_id,
+    requesterName: row.requester_name,
+    targetName: row.target_name,
+    petId: row.pet_id,
+    petName: row.pet_name,
+    proposedTime: row.proposed_time,
+    locationLabel: row.location_label,
+    status: row.status,
+    matchId: row.match_id,
+    createdAt: row.created_at,
+  })));
+}));
+
+friendsRouter.patch('/map/walk-requests/:id', authRequired, h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({ status: z.enum(['ACCEPTED', 'REJECTED']) }), req.body);
+  const row = await tx(async (db) => {
+    const request = await one(
+      'SELECT * FROM walk_requests WHERE id = $1 AND target_user_id = $2 FOR UPDATE',
+      [idParam(req), req.user!.id],
+      db,
+    );
+    if (!request) throw notFound('Walk request not found.');
+    if (request.status !== 'PENDING') throw badRequest('This walk request has already been resolved.');
+    let matchId = request.match_id;
+    if (body.status === 'ACCEPTED') {
+      const requesterPet = await one('SELECT id FROM pets WHERE id = $1 AND user_id = $2', [request.pet_id, request.requester_user_id], db);
+      const targetPet = await one('SELECT id FROM pets WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1', [request.target_user_id], db);
+      if (!requesterPet || !targetPet) throw notFound('Both pets are required to accept a walk.');
+      const [petA, petB] = requesterPet.id < targetPet.id
+        ? [requesterPet.id, targetPet.id]
+        : [targetPet.id, requesterPet.id];
+      const userA = petA === requesterPet.id ? request.requester_user_id : request.target_user_id;
+      const userB = petA === requesterPet.id ? request.target_user_id : request.requester_user_id;
+      const match = await one(
+        `INSERT INTO matches (pet_a_id, pet_b_id, user_a_id, user_b_id)
+         VALUES ($1,$2,$3,$4)
+         ON CONFLICT (pet_a_id, pet_b_id) DO UPDATE SET pet_a_id = EXCLUDED.pet_a_id
+         RETURNING id`,
+        [petA, petB, userA, userB],
+        db,
+      );
+      matchId = match.id;
+      await query(
+        `INSERT INTO messages (match_id, sender_id, body)
+         VALUES ($1,$2,$3)`,
+        [matchId, req.user!.id, `Walk invite accepted for ${request.location_label || 'the proposed location'} at ${new Date(request.proposed_time).toISOString()}`],
+        db,
+      );
+    }
+    const updated = await one(
+      `UPDATE walk_requests SET status = $2, match_id = $3
+       WHERE id = $1 AND status = 'PENDING' RETURNING *`,
+      [request.id, body.status, matchId],
+      db,
+    );
+    if (!updated) throw badRequest('This walk request changed before it was resolved.');
+    return updated;
+  });
+  await notify(row.requester_user_id, {
+    type: 'walk.request.updated',
+    title: body.status === 'ACCEPTED' ? 'Walk request accepted' : 'Walk request declined',
+    body: body.status === 'ACCEPTED' ? 'A chat is ready for your walk.' : 'Your walk request was declined.',
+    link: row.match_id ? `/friends/chat/${row.match_id}` : '/social',
+  });
+  res.json({
+    id: row.id,
+    requesterUserId: row.requester_user_id,
+    targetUserId: row.target_user_id,
+    petId: row.pet_id,
+    proposedTime: row.proposed_time,
+    locationLabel: row.location_label,
+    status: row.status,
+    matchId: row.match_id,
+    createdAt: row.created_at,
+  });
+}));
+
 friendsRouter.get('/friends/discover', authRequired, h<AuthedRequest>(async (req, res) => {
   const qy = parse(z.object({ petId: z.string().uuid(), radiusKm: z.coerce.number().min(1).max(200).optional() }), req.query);
   const me = req.user!;

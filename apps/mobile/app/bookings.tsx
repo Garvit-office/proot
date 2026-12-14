@@ -8,18 +8,21 @@ import { confirm } from "@/lib/confirm";
 import { errorText, useResource } from "@/lib/hooks";
 import { pay } from "@/lib/payments";
 import { useRealtimeEvent } from "@/lib/realtime";
-import { api } from "@/lib/session";
+import { api, useSession } from "@/lib/session";
 
 export default function BookingsScreen() {
   const params = useLocalSearchParams<{ notice?: string; highlight?: string }>();
+  const { user } = useSession();
   const bookings = useResource<Booking[]>(() => api.listBookings(), [], { focus: true });
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "good" | "bad" | "warn" | "info"; text: string } | null>(params.notice ? { tone: "info", text: params.notice } : null);
+  const [now] = useState(Date.now);
   const [reviewing, setReviewing] = useState<string | null>(null);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState("");
 
   useRealtimeEvent("booking:updated", (b) => {
+    if (b.customer.id !== user?.id) return;
     bookings.setData((list) => (list?.some((x) => x.id === b.id) ? list.map((x) => (x.id === b.id ? b : x)) : list ? [b, ...list] : list));
   });
   useRealtimeEvent("payment:updated", (p) => {
@@ -67,7 +70,6 @@ export default function BookingsScreen() {
     });
   }
 
-  const now = Date.now();
   const upcoming = bookings.data?.filter((b) => (b.status === "REQUESTED" || b.status === "CONFIRMED") && new Date(b.endsAt).getTime() > now) ?? [];
   const past = bookings.data?.filter((b) => !upcoming.includes(b)) ?? [];
 

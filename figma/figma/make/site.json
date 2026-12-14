@@ -1,0 +1,10 @@
+{
+  "description": "A neighbourhood platform for Indian dog owners to manage pet care, shop essentials, track nutrition, and connect through local parks, events, and community.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

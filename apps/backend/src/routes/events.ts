@@ -57,7 +57,7 @@ eventsRouter.get('/events', authRequired, h<AuthedRequest>(async (req, res) => {
   // A little grace so events that just started still show up.
   const since = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
   const p = new Params();
-  const visible = await query(`${eventSelect(p, viewer, near)} WHERE e.published AND e.starts_at >= ${p.add(since)} ORDER BY e.starts_at ASC`, p.values);
+  const visible = await query(`${eventSelect(p, viewer, near)} WHERE e.published AND e.approval_status = 'APPROVED' AND e.starts_at >= ${p.add(since)} ORDER BY e.starts_at ASC`, p.values);
 
   let manageable: any[] = [];
   if (isAdmin(req.user!.role)) {
@@ -72,7 +72,8 @@ eventsRouter.get('/events', authRequired, h<AuthedRequest>(async (req, res) => {
 
 eventsRouter.get('/events/:id', authRequired, h<AuthedRequest>(async (req, res) => {
   const event = await loadEvent(idParam(req), req.user!.id);
-  if (!event || (!event.published && !canEdit(req, event))) throw notFound('Event not found.');
+  const approval = await one('SELECT approval_status FROM events WHERE id = $1', [idParam(req)]);
+  if (!event || ((!event.published || approval?.approval_status !== 'APPROVED') && !canEdit(req, event))) throw notFound('Event not found.');
   const attendees = canEdit(req, event)
     ? (await query(
         `SELECT r.user_id, r.created_at, u.name, u.avatar_image_id FROM event_rsvps r JOIN users u ON u.id = r.user_id WHERE r.event_id = $1 ORDER BY r.created_at`,
@@ -86,8 +87,8 @@ eventsRouter.post('/events', authRequired, requireRole('EVENT_MANAGER', 'ADMIN')
   const body = parse(eventSchema, req.body, 'Invalid event payload.');
   const [imageId, extUrl] = (await resolveImageField(body.image, req.user!.id)) ?? [null, null];
   const row = await one(
-    `INSERT INTO events (title, description, location, starts_at, capacity, published, manager_id, lat, lng, image_id, image_url)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+    `INSERT INTO events (title, description, location, starts_at, capacity, published, manager_id, lat, lng, image_id, image_url, approval_status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'PENDING') RETURNING id`,
     [body.title, body.description, body.location, new Date(body.startsAt), body.capacity, body.published, req.user!.id, body.lat ?? null, body.lng ?? null, imageId, extUrl],
   );
   await audit(req.user!.id, 'event.create', `Created event ${body.title}${body.published ? ' (published)' : ''}`);
@@ -104,7 +105,8 @@ eventsRouter.patch('/events/:id', authRequired, requireRole('EVENT_MANAGER', 'AD
   const existing = await one('SELECT image_id, image_url FROM events WHERE id = $1', [event.id]);
   const image = await resolveImageField(body.image, req.user!.id);
   await query(
-    `UPDATE events SET title=$2, description=$3, location=$4, starts_at=$5, capacity=$6, published=$7, lat=$8, lng=$9, image_id=$10, image_url=$11 WHERE id=$1`,
+    `UPDATE events SET title=$2, description=$3, location=$4, starts_at=$5, capacity=$6, published=$7, lat=$8, lng=$9, image_id=$10, image_url=$11,
+       approval_status='PENDING', approved_at=NULL, approved_by=NULL WHERE id=$1`,
     [event.id, next.title, next.description, next.location, new Date(next.startsAt), next.capacity, next.published,
       body.lat === undefined ? event.lat : body.lat, body.lng === undefined ? event.lng : body.lng,
       image ? image[0] : existing.image_id, image ? image[1] : existing.image_url],

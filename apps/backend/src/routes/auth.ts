@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { authRequired, type AuthedRequest } from '../auth.js';
@@ -9,6 +10,7 @@ import { resolveImageRef } from '../lib/images.js';
 import { toMe } from '../lib/mappers.js';
 import { disconnectUser } from '../lib/realtime.js';
 import { comparePassword, hashPassword, signToken } from '../lib/security.js';
+import { createPresignedReadUrl, createPresignedUploadUrl, deleteStoredObject, headStoredObject, listStoredObjectKeys } from '../lib/storage.js';
 
 const email = z.string().trim().toLowerCase().email('Enter a valid email address.').max(254);
 const password = z.string().min(8, 'Use at least 8 characters.').max(128);
@@ -81,6 +83,184 @@ authRouter.post('/auth/password', authRequired, authLimiter, h<AuthedRequest>(as
 
 authRouter.get('/me', authRequired, h<AuthedRequest>(async (req, res) => {
   res.json(await loadMe(req.user!.id));
+}));
+
+authRouter.delete('/me', authRequired, h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({ confirmation: z.literal('DELETE') }), req.body);
+  if (body.confirmation !== 'DELETE') throw new HttpError(400, 'Account deletion confirmation is required.');
+
+  const petKeys = await query<{ storage_key: string }>(
+    `SELECT storage_key FROM pet_photos ph
+     JOIN pets p ON p.id = ph.pet_id
+     WHERE p.user_id = $1`,
+    [req.user!.id],
+  );
+  const verificationKeys = await query<{ verification_media_key: string }>(
+    `SELECT verification_media_key FROM pets
+     WHERE user_id = $1 AND verification_media_key <> ''`,
+    [req.user!.id],
+  );
+  const objectKeys = new Set([
+    ...petKeys.map((row) => row.storage_key),
+    ...verificationKeys.map((row) => row.verification_media_key),
+  ]);
+  try {
+    for (const key of await listStoredObjectKeys(`users/${req.user!.id}/chat/`)) objectKeys.add(key);
+  } catch {
+    // The DB deletion can proceed; chat object cleanup is retried only on a later pass.
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('UPDATE users SET token_version = token_version + 1 WHERE id = $1', [req.user!.id]);
+    await client.query(
+      `INSERT INTO audit_logs (actor_id, action, details) VALUES ($1, 'user.delete', 'Deleted account and associated personal data')`,
+      [req.user!.id],
+    );
+    await client.query(
+      `DELETE FROM payments
+       WHERE user_id = $1
+          OR (purpose = 'ORDER' AND reference_id IN (SELECT id FROM orders WHERE buyer_id = $1))
+          OR (purpose = 'BOOKING' AND reference_id IN (SELECT id FROM bookings WHERE user_id = $1 OR provider_id = $1))`,
+      [req.user!.id],
+    );
+    await client.query('DELETE FROM order_items WHERE seller_id = $1', [req.user!.id]);
+    await client.query('DELETE FROM bookings WHERE provider_id = $1 OR user_id = $1', [req.user!.id]);
+    await client.query('DELETE FROM orders WHERE buyer_id = $1', [req.user!.id]);
+    await client.query('DELETE FROM products WHERE seller_id = $1', [req.user!.id]);
+    await client.query('DELETE FROM care_services WHERE provider_id = $1', [req.user!.id]);
+    await client.query('DELETE FROM pets WHERE user_id = $1', [req.user!.id]);
+    await client.query('DELETE FROM users WHERE id = $1', [req.user!.id]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  await Promise.allSettled([...objectKeys].map((key) => deleteStoredObject(key)));
+  disconnectUser(req.user!.id);
+  res.status(204).end();
+}));
+
+// ---------------------------------------------------------------- blocks and reports
+
+authRouter.post('/blocks', authRequired, h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({ blockedId: z.string().uuid() }), req.body);
+  if (body.blockedId === req.user!.id) throw new HttpError(400, 'You cannot block yourself.');
+  if (!(await one('SELECT 1 FROM users WHERE id = $1', [body.blockedId]))) throw new HttpError(404, 'User not found.');
+  await query(
+    'INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT (blocker_id, blocked_id) DO NOTHING',
+    [req.user!.id, body.blockedId],
+  );
+  await audit(req.user!.id, 'user.block', `Blocked user ${body.blockedId}`);
+  res.status(201).json({ blockerId: req.user!.id, blockedId: body.blockedId });
+}));
+
+authRouter.delete('/blocks/:blockedId', authRequired, h<AuthedRequest>(async (req, res) => {
+  const blockedId = z.string().uuid().parse(String(req.params.blockedId));
+  const removed = await query('DELETE FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2 RETURNING blocked_id', [req.user!.id, blockedId]);
+  if (!removed.length) throw new HttpError(404, 'Block not found.');
+  await audit(req.user!.id, 'user.unblock', `Unblocked user ${blockedId}`);
+  res.status(204).end();
+}));
+
+authRouter.post('/reports', authRequired, h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({
+    targetType: z.enum(['USER', 'PET', 'MESSAGE', 'PRODUCT', 'EVENT', 'COMMENT']),
+    targetId: z.string().uuid(),
+    reason: z.string().trim().min(1).max(120),
+    details: z.string().trim().max(2000).default(''),
+  }), req.body);
+  const targetTable: Record<Exclude<typeof body.targetType, 'COMMENT'>, string> = {
+    USER: 'users',
+    PET: 'pets',
+    MESSAGE: 'messages',
+    PRODUCT: 'products',
+    EVENT: 'events',
+  };
+  if (body.targetType === 'COMMENT') throw new HttpError(404, 'Reported target not found.');
+  const target = await one(
+    `SELECT 1 FROM ${targetTable[body.targetType]} WHERE id = $1`,
+    [body.targetId],
+  );
+  if (!target) throw new HttpError(404, 'Reported target not found.');
+  const row = await one(
+    `INSERT INTO content_reports (reporter_id, target_type, target_id, reason, details)
+     VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+    [req.user!.id, body.targetType, body.targetId, body.reason, body.details],
+  );
+  await audit(req.user!.id, 'content.report', `Reported ${body.targetType.toLowerCase()} ${body.targetId}`);
+  res.status(201).json({
+    id: row.id,
+    reporterId: row.reporter_id,
+    targetType: row.target_type,
+    targetId: row.target_id,
+    reason: row.reason,
+    details: row.details,
+    status: row.status,
+    reviewerId: row.reviewer_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    resolvedAt: row.resolved_at,
+  });
+}));
+
+// ---------------------------------------------------------------- presigned media
+
+authRouter.post('/media/presign-upload', authRequired, h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({
+    purpose: z.enum(['pet_verification', 'pet_gallery', 'chat_photo']),
+    contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+    petId: z.string().uuid().optional(),
+  }), req.body);
+  if (body.purpose !== 'chat_photo' && !body.petId) throw new HttpError(400, 'petId is required for pet media.');
+  if (body.petId) {
+    const pet = await one('SELECT id FROM pets WHERE id = $1 AND user_id = $2', [body.petId, req.user!.id]);
+    if (!pet) throw new HttpError(404, 'Pet not found.');
+  }
+  const extension = body.contentType === 'image/jpeg' ? 'jpg' : body.contentType === 'image/png' ? 'png' : 'webp';
+  const key = body.purpose === 'chat_photo'
+    ? `users/${req.user!.id}/chat/${randomUUID()}.${extension}`
+    : `users/${req.user!.id}/pets/${body.petId}/${body.purpose}/${randomUUID()}.${extension}`;
+  const uploadUrl = await createPresignedUploadUrl({
+    key,
+    contentType: body.contentType,
+    maxBytes: 10 * 1024 * 1024,
+  });
+  const readUrl = await createPresignedReadUrl({ key });
+  res.json({ key, uploadUrl, readUrl });
+}));
+
+authRouter.post('/media/presign-read', authRequired, h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({ key: z.string().trim().min(1).max(500) }), req.body);
+  if (!body.key.startsWith(`users/${req.user!.id}/`)) throw new HttpError(403, 'You cannot access that media.');
+  res.json({ readUrl: await createPresignedReadUrl({ key: body.key }) });
+}));
+
+authRouter.post('/media/chat/register', authRequired, h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({ key: z.string().trim().min(1).max(500) }), req.body);
+  const prefix = `users/${req.user!.id}/chat/`;
+  if (!body.key.startsWith(prefix)) throw new HttpError(400, 'The chat media key does not belong to this user.');
+  let head;
+  try {
+    head = await headStoredObject(body.key);
+  } catch {
+    throw new HttpError(400, 'The chat upload could not be verified.');
+  }
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(head.ContentType ?? '')) {
+    throw new HttpError(400, 'The chat upload has an unsupported content type.');
+  }
+  if (!head.ContentLength || head.ContentLength > 10 * 1024 * 1024) {
+    throw new HttpError(400, 'The chat upload exceeds the 10 MB limit.');
+  }
+  res.status(201).json({
+    key: body.key,
+    contentType: head.ContentType,
+    contentLength: head.ContentLength,
+  });
 }));
 
 authRouter.patch('/me', authRequired, h<AuthedRequest>(async (req, res) => {

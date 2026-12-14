@@ -6,13 +6,14 @@ import {
   Inter_800ExtraBold,
   useFonts,
 } from "@expo-google-fonts/inter";
-import { canManageEvents, canOfferCare, theme as proot } from "@proot/shared";
+import { canManageEvents, canOfferCare } from "@proot/shared";
 import { DefaultTheme, Stack, ThemeProvider } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
+import { StyleSheet } from "react-native";
 import { ProfileDrawer } from "@/components/ProfileDrawer";
-import { fonts } from "@/components/ui";
+import { c, fonts, GlassBackground, GlassBlur } from "@/components/ui";
 import { RealtimeProvider } from "@/lib/realtime";
 import { SessionProvider, useSession } from "@/lib/session";
 
@@ -28,11 +29,11 @@ const navTheme = {
   ...DefaultTheme,
   colors: {
     ...DefaultTheme.colors,
-    background: proot.colors.bg,
-    card: proot.colors.bg,
-    text: proot.colors.ink,
-    border: proot.colors.line,
-    primary: proot.colors.brand,
+    background: c.bg,
+    card: c.bg,
+    text: c.ink,
+    border: c.line,
+    primary: c.brand,
   },
 };
 
@@ -68,16 +69,18 @@ function RootNavigator() {
 
   return (
     <ThemeProvider value={navTheme}>
-      <StatusBar style="dark" />
-      <Stack
-        screenOptions={{
-          headerShadowVisible: false,
-          headerStyle: { backgroundColor: proot.colors.bg },
-          headerTintColor: proot.colors.brand,
-          headerTitleStyle: { fontFamily: fonts.heading, fontSize: 17, color: proot.colors.ink },
-          contentStyle: { backgroundColor: proot.colors.bg },
-        }}
-      >
+      <GlassBackground>
+        <StatusBar style="dark" />
+        <Stack
+          screenOptions={{
+            headerShadowVisible: false,
+            headerStyle: { backgroundColor: "transparent" },
+            headerBackground: () => <GlassBlur intensity={70} style={StyleSheet.absoluteFill} />,
+            headerTintColor: c.brand,
+            headerTitleStyle: { fontFamily: fonts.heading, fontSize: 17, color: c.ink },
+            contentStyle: { backgroundColor: "transparent" },
+          }}
+        >
         {/* No dog yet → only onboarding is reachable; the app unlocks once a pet is saved. */}
         <Stack.Protected guard={onboarded}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false, title: "Home" }} />
@@ -110,8 +113,9 @@ function RootNavigator() {
           </Stack.Protected>
         </Stack.Protected>
         <Stack.Screen name="onboarding" options={{ title: "Set up your dog" }} />
-      </Stack>
-      <ProfileDrawer />
+        </Stack>
+        <ProfileDrawer />
+      </GlassBackground>
     </ThemeProvider>
   );
 }

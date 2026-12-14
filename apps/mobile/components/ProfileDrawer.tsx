@@ -1,9 +1,10 @@
-import { canManageEvents, estimateDailyKcal, isAdmin, ROLE_LABELS, sizeFromWeight, type PetRecord } from "@proot/shared";
+import { canManageEvents, canOfferCare, estimateDailyKcal, isAdmin, ROLE_LABELS, sizeFromWeight, type PetRecord } from "@proot/shared";
 import { router } from "expo-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { Animated, Easing, Image, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Button, c, Chip, fonts, r, ui } from "@/components/ui";
+import { Badge, Button, c, Chip, fonts, GlassBlur, Photo, r, ui } from "@/components/ui";
+import { useRealtime } from "@/lib/realtime";
 import { useSession } from "@/lib/session";
 
 export function PetAvatar({ pet, size = 34 }: { pet: Pick<PetRecord, "name" | "photo">; size?: number }) {
@@ -41,8 +42,19 @@ function Rows({ rows }: { rows: [string, string | undefined | null][] }) {
 }
 
 /** Right-side slide-over with the active dog's profile and account actions. */
+function DrawerLink({ label, onPress, badge }: { label: string; onPress: () => void; badge?: number }) {
+  return (
+    <Pressable onPress={onPress} style={({ pressed }) => [styles.link, pressed && { opacity: 0.7 }]} accessibilityRole="button">
+      <Text style={styles.linkText}>{label}</Text>
+      {badge ? <Badge count={badge} /> : null}
+      <Text style={[ui.meta, { fontSize: 18 }]}>›</Text>
+    </Pressable>
+  );
+}
+
 export function ProfileDrawer() {
   const { profileOpen: open, setProfileOpen, user, pets, pet, selectPet, signOut } = useSession();
+  const { unreadNotifications, cartCount } = useRealtime();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const panelWidth = Math.min(width * 0.88, 400);
@@ -83,6 +95,7 @@ export function ProfileDrawer() {
         style={[styles.panel, { width: panelWidth, paddingTop: insets.top, transform: [{ translateX }] }]}
         accessibilityViewIsModal
       >
+        <GlassBlur intensity={65} style={StyleSheet.absoluteFill} />
         <View style={styles.head}>
           <Text style={ui.eyebrow}>Profile</Text>
           <Pressable onPress={close} style={styles.close} accessibilityRole="button" accessibilityLabel="Close profile" hitSlop={8}>
@@ -172,16 +185,34 @@ export function ProfileDrawer() {
           {user && (
             <View style={styles.account}>
               <Text style={styles.sectionTitle}>Account</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Text style={[styles.rowValue, { textAlign: "left" }]}>{user.name}</Text>
-                <Chip tone={isAdmin(user.role) ? "brand" : canManageEvents(user.role) ? "warn" : "neutral"}>{ROLE_LABELS[user.role]}</Chip>
-              </View>
-              <Text style={ui.meta}>{user.email}</Text>
-              {canManageEvents(user.role) && pet ? (
-                <View style={[ui.row, { marginTop: 12 }]}>
-                  <Button label={isAdmin(user.role) ? "Manage all events" : "Manage your events"} onPress={() => go("/manage-events")} />
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 6 }}>
+                <Photo uri={user.avatarUrl} style={{ width: 36, height: 36, borderRadius: 18 }} label={user.name[0]?.toUpperCase()} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowValue, { textAlign: "left" }]}>{user.name}</Text>
+                  <Text style={ui.meta}>{user.email}</Text>
                 </View>
-              ) : null}
+                <Chip tone={isAdmin(user.role) ? "brand" : canManageEvents(user.role) || canOfferCare(user.role) ? "warn" : "neutral"}>{ROLE_LABELS[user.role]}</Chip>
+              </View>
+              <View style={styles.links}>
+                <DrawerLink label="Account & settings" onPress={() => go("/account")} />
+                <DrawerLink label="Notifications" badge={unreadNotifications} onPress={() => go("/notifications")} />
+                <DrawerLink label="Activity log" onPress={() => go("/activity")} />
+                <DrawerLink label="Cart" badge={cartCount} onPress={() => go("/cart")} />
+                <DrawerLink label="Orders" onPress={() => go("/orders")} />
+                <DrawerLink label="Your listings" onPress={() => go("/selling")} />
+                <DrawerLink label="Orders to fulfil" onPress={() => go("/selling/orders")} />
+                <DrawerLink label="Care bookings" onPress={() => go("/bookings")} />
+                <DrawerLink label="Addresses" onPress={() => go("/addresses")} />
+                {canOfferCare(user.role) ? (
+                  <>
+                    <DrawerLink label="Booking requests" onPress={() => go("/provider/bookings")} />
+                    <DrawerLink label="Your care services" onPress={() => go("/provider/services")} />
+                  </>
+                ) : null}
+                {canManageEvents(user.role) ? (
+                  <DrawerLink label={isAdmin(user.role) ? "Manage all events" : "Manage your events"} onPress={() => go("/manage-events")} />
+                ) : null}
+              </View>
               <View style={[ui.row, { marginTop: 12 }]}><Button variant="secondary" label="Sign out" onPress={signOut} /></View>
             </View>
           )}
@@ -209,7 +240,7 @@ const styles = StyleSheet.create({
     top: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: c.bg,
+    backgroundColor: "rgba(255,253,248,0.94)",
     borderLeftWidth: 1,
     borderLeftColor: c.line,
     shadowColor: "#16323B",
@@ -258,4 +289,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", justifyContent: "space-between", gap: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: c.line },
   rowValue: { flexShrink: 1, textAlign: "right", fontFamily: fonts.sansMedium, fontSize: 14, color: c.ink },
   account: { gap: 2, paddingTop: 18, borderTopWidth: 1, borderTopColor: c.line },
+  links: { marginTop: 12, borderRadius: r.sm, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, overflow: "hidden" },
+  link: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: c.line },
+  linkText: { flex: 1, fontFamily: fonts.sansMedium, fontSize: 14.5, color: c.ink },
 });

@@ -14,6 +14,7 @@ export const appConfig = {
   isProduction,
   port: Number(process.env.PORT ?? 4000),
   databaseUrl: process.env.DATABASE_URL ?? '',
+  directUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL ?? '',
   /** Set DATABASE_SSL=true for hosted databases that need TLS (Supabase, Neon, RDS…). */
   databaseSsl: process.env.DATABASE_SSL === 'true',
   jwtSecret: jwtSecret || 'dev-only-secret-change-me-dev-only-secret',

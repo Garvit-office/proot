@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { isAdmin, ROLE_LABELS, ROLES, type AdminUserRecord, type Role } from '@proot/shared';
+import { useEffect, useState } from 'react';
+import { isAdmin, ROLE_LABELS, ROLES, type AdminPetVerificationRecord, type AdminUserRecord, type Role } from '@proot/shared';
 import { RequireRole } from '../../components/AdminShell';
 import { Icon } from '../../components/Icon';
 import { relative } from '../../lib/format';
@@ -17,6 +17,34 @@ const FILTERS = [
   { value: 'inactive', label: 'Inactive only' },
 ];
 
+function VerificationMediaPreview({ url, petName }: { url: string | null; petName: string }) {
+  const [mode, setMode] = useState<'image' | 'video' | 'failed'>('image');
+
+  if (!url) return <span className="muted">Unavailable</span>;
+  if (mode === 'failed') return <span className="muted">Preview unavailable</span>;
+  if (mode === 'video') {
+    return (
+      <video
+        className="verification-media"
+        src={url}
+        controls
+        preload="metadata"
+        onError={() => setMode('failed')}
+        aria-label={`Verification media for ${petName}`}
+      />
+    );
+  }
+  return (
+    <img
+      className="verification-media"
+      src={url}
+      alt={`Verification media for ${petName}`}
+      loading="lazy"
+      onError={() => setMode('video')}
+    />
+  );
+}
+
 export default function UsersPage() {
   return <RequireRole allowed={isAdmin}><Users /></RequireRole>;
 }
@@ -29,6 +57,38 @@ function Users() {
   const list = usePagedList(api.adminUsers, { q, status });
   const [pending, setPending] = useState<string | null>(null);
   const [flash, setFlash] = useState<Flash>(null);
+  const [verifications, setVerifications] = useState<AdminPetVerificationRecord[]>();
+  const [verificationLoading, setVerificationLoading] = useState(true);
+  const [verificationError, setVerificationError] = useState('');
+
+  const loadVerifications = () => {
+    setVerificationLoading(true);
+    api.adminPetVerifications()
+      .then((rows) => {
+        setVerifications(rows);
+        setVerificationError('');
+      })
+      .catch((err) => setVerificationError(describe(err)))
+      .finally(() => setVerificationLoading(false));
+  };
+
+  useEffect(loadVerifications, [describe]);
+
+  async function reviewVerification(pet: AdminPetVerificationRecord, status: 'VERIFIED' | 'REJECTED') {
+    const action = status === 'VERIFIED' ? 'approve' : 'reject';
+    if (!window.confirm(`${action[0].toUpperCase()}${action.slice(1)} verification for ${pet.petName}?`)) return;
+    setPending(pet.petId);
+    setFlash(null);
+    try {
+      await api.reviewPetVerification(pet.petId, status);
+      setVerifications((rows) => rows?.filter((row) => row.petId !== pet.petId));
+      setFlash({ tone: 'good', text: `${pet.petName} verification ${status === 'VERIFIED' ? 'approved' : 'rejected'}.` });
+    } catch (err) {
+      setFlash({ tone: 'error', text: describe(err) });
+    } finally {
+      setPending(null);
+    }
+  }
 
   async function mutate(target: AdminUserRecord, action: () => Promise<unknown>, optimistic: (u: AdminUserRecord) => AdminUserRecord, success: string) {
     setPending(target.id);
@@ -80,6 +140,42 @@ function Users() {
 
       <FlashMessage flash={flash} />
       {list.error && list.items.length > 0 && <p className="alert" role="alert">{list.error}</p>}
+
+      <div className="panel" style={{ marginBottom: 16 }}>
+        <div className="panel-head">
+          <h2>Pending pet verification</h2>
+          <button className="button ghost" onClick={loadVerifications} disabled={verificationLoading}>Refresh</button>
+        </div>
+        {verificationError && <p className="alert" role="alert">{verificationError}</p>}
+        {verificationLoading ? (
+          <p className="empty-row">Loading verification submissions…</p>
+        ) : verifications?.length ? (
+          <table>
+            <thead><tr><th>Pet</th><th>Owner</th><th>Detected breed</th><th>Status</th><th>Media</th><th aria-label="Actions" /></tr></thead>
+            <tbody>
+              {verifications.map((pet) => (
+                <tr key={pet.petId}>
+                  <td className="strong">{pet.petName}<small className="sub">{pet.petId}</small></td>
+                  <td>{pet.ownerName}<small className="sub">{pet.ownerEmail}</small></td>
+                  <td>{pet.detectedBreed || 'Not provided'}</td>
+                  <td><span className="pill warn">{pet.verificationStatus}</span></td>
+                  <td>
+                    <VerificationMediaPreview url={pet.mediaUrl} petName={pet.petName} />
+                  </td>
+                  <td className="row-actions">
+                    <div className="inline-actions">
+                      <button className="button ghost" disabled={pending === pet.petId} onClick={() => reviewVerification(pet, 'VERIFIED')}>Approve</button>
+                      <button className="button ghost danger" disabled={pending === pet.petId} onClick={() => reviewVerification(pet, 'REJECTED')}>Reject</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <p className="empty-row">No pending pet verification submissions.</p>
+        )}
+      </div>
 
       <div className="panel">
         <div className="panel-head"><h2>Accounts</h2><span className="count">{list.page ? `${list.page.total} ${list.page.total === 1 ? 'account' : 'accounts'}` : 'Loading…'}</span></div>

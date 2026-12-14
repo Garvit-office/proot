@@ -1,10 +1,12 @@
 import type {
+  ApprovalStatus,
   ActivityInput,
   ActivityRecord,
   ActivityResponse,
   AddressInput,
   AddressRecord,
   AdminListQuery,
+  AdminReportRecord,
   AdminStats,
   AdminUserRecord,
   AuditRecord,
@@ -13,6 +15,7 @@ import type {
   BookingInput,
   BookingResponse,
   BookingStatus,
+  BlockInput,
   CareQuery,
   CareService,
   CareServiceDetail,
@@ -22,6 +25,10 @@ import type {
   CheckoutInput,
   CheckoutResponse,
   ChatMessage,
+  ContentReportRecord,
+  ContentReportStatus,
+  CreateContentReportInput,
+  DeleteAccountInput,
   DiscoverPet,
   EventDetail,
   EventInput,
@@ -52,8 +59,21 @@ import type {
   PaymentResult,
   PaymentVerifyInput,
   PendingGreetings,
+  VetProfile,
+  VetProfileInput,
+  WalkRequest,
+  WalkRequestInput,
+  AdminPetVerificationRecord,
   PetInput,
+  PetPhotoInput,
+  PetPhotoRecord,
   PetRecord,
+  PetVerificationInput,
+  PetVerificationRecord,
+  UserBlockRecord,
+  PresignedUploadInput,
+  PresignedUploadResponse,
+  PresignedReadResponse,
   Product,
   ProductInput,
   ProductQuery,
@@ -145,6 +165,8 @@ export function createApiClient({ baseUrl, getToken, onUnauthorized }: ApiClient
     changePassword: (body: { currentPassword: string; newPassword: string }) =>
       post<{ token: string }>("/auth/password", body),
     me: (token?: string) => request<MeResponse>("/me", { token }),
+    deleteMe: (body: DeleteAccountInput) =>
+      request<void>("/me", { method: "DELETE", body }),
     updateProfile: (body: ProfileInput) => patch<MeResponse>("/me", body),
     updateLocation: (body: LocationInput) => put<MeResponse>("/me/location", body),
     /** photo: data URL, or null to remove. */
@@ -154,11 +176,23 @@ export function createApiClient({ baseUrl, getToken, onUnauthorized }: ApiClient
     updateAddress: (id: string, body: AddressInput) => patch<AddressRecord>(`/me/addresses/${id}`, body),
     deleteAddress: (id: string) => del(`/me/addresses/${id}`),
 
+    // ---- Blocks and reports ---------------------------------------------
+    blockUser: (body: BlockInput) =>
+      post<UserBlockRecord>("/blocks", body),
+    unblockUser: (blockedId: string) =>
+      del(`/blocks/${blockedId}`),
+    reportContent: (body: CreateContentReportInput) =>
+      post<ContentReportRecord>("/reports", body),
+
     home: (petId?: string) => get<HomeResponse>("/home", { petId }),
 
     // ---- Images -----------------------------------------------------------
     /** Upload a data URL (PNG, JPEG or WebP, up to ~6 MB). */
     uploadImage: (dataUrl: string) => post<ImageUpload>("/images", { dataUrl }),
+    presignUpload: (body: PresignedUploadInput) =>
+      post<PresignedUploadResponse>("/media/presign-upload", body),
+    presignRead: (key: string) =>
+      post<PresignedReadResponse>("/media/presign-read", { key }),
 
     // ---- Pets -------------------------------------------------------------
     listPets: (token?: string) => request<PetRecord[]>("/pets", { token }),
@@ -166,6 +200,14 @@ export function createApiClient({ baseUrl, getToken, onUnauthorized }: ApiClient
     createPet: (body: PetInput) => post<PetRecord>("/pets", body),
     updatePet: (id: string, body: PetInput) => patch<PetRecord>(`/pets/${id}`, body),
     deletePet: (id: string) => del(`/pets/${id}`),
+    listPetPhotos: (petId: string) =>
+      get<PetPhotoRecord[]>(`/pets/${petId}/photos`),
+    createPetPhoto: (petId: string, body: PetPhotoInput) =>
+      post<PetPhotoRecord>(`/pets/${petId}/photos`, body),
+    deletePetPhoto: (petId: string, photoId: string) =>
+      del(`/pets/${petId}/photos/${photoId}`),
+    submitPetVerification: (petId: string, body: PetVerificationInput) =>
+      post<PetVerificationRecord>(`/pets/${petId}/verification`, body),
 
     // ---- Marketplace ------------------------------------------------------
     listProducts: (query: ProductQuery = {}) => get<Page<Product>>("/products", query),
@@ -204,6 +246,8 @@ export function createApiClient({ baseUrl, getToken, onUnauthorized }: ApiClient
     createService: (body: CareServiceInput) => post<CareService>("/care/services", body),
     updateService: (id: string, body: Partial<CareServiceInput>) => patch<CareService>(`/care/services/${id}`, body),
     deleteService: (id: string) => del(`/care/services/${id}`),
+    getVetProfile: () => get<VetProfile | null>("/vet/profile"),
+    upsertVetProfile: (body: VetProfileInput) => post<VetProfile>("/vet/profile", body),
 
     createBooking: (body: BookingInput) => post<BookingResponse>("/bookings", body),
     listBookings: () => get<Booking[]>("/bookings"),
@@ -242,6 +286,10 @@ export function createApiClient({ baseUrl, getToken, onUnauthorized }: ApiClient
     listMessages: (matchId: string, before?: string) => get<ChatMessage[]>(`/friends/matches/${matchId}/messages`, { before }),
     sendMessage: (matchId: string, body: string) => post<ChatMessage>(`/friends/matches/${matchId}/messages`, { body }),
     markMatchRead: (matchId: string) => post<void>(`/friends/matches/${matchId}/read`),
+    createWalkRequest: (body: WalkRequestInput) => post<WalkRequest>("/map/walk-requests", body),
+    listWalkRequests: () => get<WalkRequest[]>("/map/walk-requests"),
+    respondToWalkRequest: (id: string, status: "ACCEPTED" | "REJECTED") =>
+      patch<WalkRequest>(`/map/walk-requests/${id}`, { status }),
 
     // ---- Nutrition --------------------------------------------------------
     analyzeMeal: (body: MealAnalyzeInput) => post<MealAnalyzeResponse>("/meals/analyze", body),
@@ -273,6 +321,21 @@ export function createApiClient({ baseUrl, getToken, onUnauthorized }: ApiClient
     setOrderStatus: (id: string, status: OrderStatus) => patch<Order>(`/admin/orders/${id}/status`, { status }),
     adminBookings: (query: AdminListQuery = {}) => get<Page<Booking>>("/admin/bookings", query),
     adminServices: (query: AdminListQuery = {}) => get<Page<CareService>>("/admin/services", query),
+    adminReports: (query: AdminListQuery & { status?: ContentReportStatus; targetType?: string } = {}) =>
+      get<Page<AdminReportRecord>>("/admin/reports", query),
+    resolveReport: (id: string, status: 'REVIEWED' | 'ACTIONED' | 'DISMISSED') =>
+      patch<AdminReportRecord>(`/admin/reports/${id}/resolve`, { status }),
+    adminPetVerifications: () =>
+      get<AdminPetVerificationRecord[]>("/admin/pets/verifications"),
+    reviewPetVerification: (petId: string, status: 'VERIFIED' | 'REJECTED') =>
+      patch<PetVerificationRecord>(`/admin/pets/${petId}/verification`, { status }),
+    adminApprovals: () =>
+      get<{ products: Product[]; services: CareService[]; vets: VetProfile[]; events: EventRecord[] }>("/admin/approvals"),
+    reviewApproval: (
+      kind: "product" | "service" | "vet" | "event",
+      id: string,
+      status: ApprovalStatus,
+    ) => patch<unknown>(`/admin/approvals/${kind}/${id}`, { status }),
     adminAudit: (limit = 100) => get<AuditRecord[]>("/admin/audit", { limit }),
   };
 }

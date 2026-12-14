@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: proot-nutrition-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: proot_nutrition
+      POSTGRES_USER: proot
+      POSTGRES_PASSWORD: proot_local_password
+    ports:
+      - "5433:5432"
+    volumes:
+      - proot_nutrition_data:/var/lib/postgresql/data
+
+volumes:
+  proot_nutrition_data:

@@ -24,17 +24,22 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const [cartCount, setCartCount] = useState(0);
 
   // Seed the counters from /me whenever it is (re)loaded.
-  useEffect(() => {
-    if (!user) return;
-    setUnreadNotifications(user.unreadNotifications);
-    setCartCount(user.cartCount);
-  }, [user]);
+  const [seededFrom, setSeededFrom] = useState(user);
+  if (user !== seededFrom) {
+    setSeededFrom(user);
+    if (user) {
+      setUnreadNotifications(user.unreadNotifications);
+      setCartCount(user.cartCount);
+    }
+  }
 
   useEffect(() => {
     if (!userId) return;
     const s = connectRealtime(api.baseUrl, getToken);
-    setSocket(s);
-    s.on("connect", () => setConnected(true));
+    s.on("connect", () => {
+      setSocket(s);
+      setConnected(true);
+    });
     s.on("disconnect", () => setConnected(false));
     s.on("notification", (n) => setUnreadNotifications(n.unread));
     s.on("cart:updated", (p) => setCartCount(p.count));

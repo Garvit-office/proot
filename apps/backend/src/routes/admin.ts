@@ -5,10 +5,11 @@ import { authRequired, requireRole, type AuthedRequest } from '../auth.js';
 import { count, one, query } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { badRequest, conflict, h, idParam, notFound, parse } from '../lib/http.js';
-import { toBooking, toProduct, toService, toUser } from '../lib/mappers.js';
+import { toBooking, toEvent, toProduct, toService, toUser } from '../lib/mappers.js';
 import { notify } from '../lib/notify.js';
 import { disconnectUser } from '../lib/realtime.js';
 import { Params, clampLimit, clampOffset, likePattern } from '../lib/sql.js';
+import { createPresignedReadUrl } from '../lib/storage.js';
 import { BOOKING_SELECT } from './care.js';
 import { cancelOrder, loadOrders, pushOrder, syncOrderStatus } from './orders.js';
 import { broadcastProduct, loadProduct, productSelect } from './products.js';
@@ -22,6 +23,74 @@ const listQuery = z.object({
   limit: z.coerce.number().optional(),
   offset: z.coerce.number().optional(),
 });
+
+adminRouter.get('/admin/approvals', h(async (_req, res) => {
+  const [products, services, vets, events] = await Promise.all([
+    query(`${productSelect(new Params())} WHERE p.approval_status = 'PENDING' ORDER BY p.created_at DESC`),
+    query(
+      `SELECT s.*, u.name AS provider_name, u.avatar_image_id AS provider_avatar, NULL::float AS distance_km
+       FROM care_services s JOIN users u ON u.id = s.provider_id
+       WHERE s.approval_status = 'PENDING' ORDER BY s.created_at DESC`,
+    ),
+    query(
+      `SELECT v.*, u.name AS provider_name, u.email AS provider_email
+       FROM vet_profiles v JOIN users u ON u.id = v.provider_id
+       WHERE v.approval_status = 'PENDING' ORDER BY v.created_at DESC`,
+    ),
+    query(
+      `SELECT e.*, u.name AS manager_name,
+              (SELECT COUNT(*) FROM event_rsvps r WHERE r.event_id=e.id) AS rsvp_count,
+              NULL::float AS distance_km
+       FROM events e LEFT JOIN users u ON u.id=e.manager_id
+       WHERE e.approval_status='PENDING' ORDER BY e.created_at DESC`,
+    ),
+  ]);
+  res.json({
+    products: products.map(toProduct),
+    services: services.map(toService),
+    vets: vets.map((row) => ({
+      id: row.id,
+      providerId: row.provider_id,
+      providerName: row.provider_name,
+      providerEmail: row.provider_email,
+      clinicName: row.clinic_name,
+      description: row.description,
+      qualifications: row.qualifications,
+      licenseNumber: row.license_number,
+      city: row.city,
+      lat: row.lat,
+      lng: row.lng,
+      phone: row.phone,
+      approvalStatus: row.approval_status,
+      approvedAt: row.approved_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+    events: events.map((row) => toEvent({ ...row, rsvped: false })),
+  });
+}));
+
+adminRouter.patch('/admin/approvals/:kind/:id', h<AuthedRequest>(async (req, res) => {
+  const kind = z.enum(['product', 'service', 'vet', 'event']).parse(req.params.kind);
+  const id = z.string().uuid().parse(String(req.params.id));
+  const body = parse(z.object({ status: z.enum(['APPROVED', 'REJECTED']) }), req.body);
+  const table = kind === 'product' ? 'products'
+    : kind === 'service' ? 'care_services'
+      : kind === 'vet' ? 'vet_profiles'
+        : 'events';
+  const row = await one(
+    `UPDATE ${table}
+     SET approval_status=$2,
+         approved_at=CASE WHEN $2='APPROVED' THEN now() ELSE NULL END,
+         approved_by=$3
+     WHERE id=$1 AND approval_status='PENDING'
+     RETURNING *`,
+    [id, body.status, req.user!.id],
+  );
+  if (!row) throw conflict(`${kind} approval is not pending or was already resolved.`);
+  await audit(req.user!.id, `${kind}.approval`, `${body.status === 'APPROVED' ? 'Approved' : 'Rejected'} ${kind} ${id}`);
+  res.json({ id, kind, approvalStatus: body.status });
+}));
 
 adminRouter.get('/admin/stats', h(async (_req, res) => {
   const byRole = Object.fromEntries(await Promise.all(ROLES.map(async (role) => [role, await count('SELECT COUNT(*) AS n FROM users WHERE role = $1', [role])]))) as Record<Role, number>;
@@ -116,6 +185,158 @@ adminRouter.patch('/admin/users/:id/active', h<AuthedRequest>(async (req, res) =
   }
   await audit(req.user!.id, isActive ? 'user.reactivate' : 'user.deactivate', `${isActive ? 'Reactivated' : 'Deactivated'} ${target.email}`);
   res.json({ id: target.id, isActive });
+}));
+
+// ---------------------------------------------------------------- reports
+
+adminRouter.get('/admin/reports', h(async (req, res) => {
+  const qy = parse(z.object({
+    status: z.enum(['PENDING', 'REVIEWED', 'ACTIONED', 'DISMISSED']).optional(),
+    targetType: z.enum(['USER', 'PET', 'MESSAGE', 'PRODUCT', 'EVENT', 'COMMENT']).optional(),
+    limit: z.coerce.number().optional(),
+    offset: z.coerce.number().optional(),
+  }), req.query);
+  const p = new Params();
+  const where: string[] = [];
+  if (qy.status) where.push(`cr.status::text = ${p.add(qy.status)}`);
+  if (qy.targetType) where.push(`cr.target_type = ${p.add(qy.targetType)}`);
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const limit = clampLimit(qy.limit, 50, 200);
+  const offset = clampOffset(qy.offset);
+  const total = await count(`SELECT COUNT(*) AS n FROM content_reports cr ${whereSql}`, p.values);
+  const rows = await query(
+    `SELECT cr.*, ru.name AS reporter_name, ru.email AS reporter_email,
+            rv.name AS reviewer_name
+     FROM content_reports cr
+     JOIN users ru ON ru.id = cr.reporter_id
+     LEFT JOIN users rv ON rv.id = cr.reviewer_id
+     ${whereSql}
+     ORDER BY cr.created_at DESC
+     LIMIT ${p.add(limit)} OFFSET ${p.add(offset)}`,
+    p.values,
+  );
+  res.json({
+    items: rows.map((row) => ({
+      id: row.id,
+      reporterId: row.reporter_id,
+      reporterName: row.reporter_name,
+      reporterEmail: row.reporter_email,
+      targetType: row.target_type,
+      targetId: row.target_id,
+      reason: row.reason,
+      details: row.details,
+      status: row.status,
+      reviewerId: row.reviewer_id,
+      reviewerName: row.reviewer_name,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      resolvedAt: row.resolved_at,
+    })),
+    total,
+    limit,
+    offset,
+  });
+}));
+
+adminRouter.patch('/admin/reports/:id/resolve', h<AuthedRequest>(async (req, res) => {
+  const body = parse(z.object({
+    status: z.enum(['REVIEWED', 'ACTIONED', 'DISMISSED']),
+  }), req.body);
+  const report = await one('SELECT * FROM content_reports WHERE id = $1', [idParam(req)]);
+  if (!report) throw notFound('Report not found.');
+  const row = await one(
+    `UPDATE content_reports
+     SET status = $2, reviewer_id = $3, resolved_at = now(), updated_at = now()
+     WHERE id = $1 AND status IN ('PENDING', 'REVIEWED')
+     RETURNING *`,
+    [report.id, body.status, req.user!.id],
+  );
+  if (!row) throw conflict('This report has already been resolved.');
+  await audit(req.user!.id, 'content.report.resolve', `Resolved report ${report.id} as ${body.status}`);
+  res.json({
+    id: row.id,
+    reporterId: row.reporter_id,
+    targetType: row.target_type,
+    targetId: row.target_id,
+    reason: row.reason,
+    details: row.details,
+    status: row.status,
+    reviewerId: row.reviewer_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    resolvedAt: row.resolved_at,
+  });
+
+  // ---------------------------------------------------------------- pet verification
+
+  adminRouter.get('/admin/pets/verifications', h(async (req, res) => {
+    const qy = parse(z.object({
+      status: z.enum(['UNVERIFIED', 'PENDING', 'VERIFIED', 'REJECTED']).optional(),
+    }), req.query);
+    const rows = await query(
+      `SELECT p.id AS pet_id, p.name AS pet_name, p.user_id AS owner_id,
+              p.verification_status, p.verification_media_key, p.detected_breed, p.verified_at,
+              u.name AS owner_name, u.email AS owner_email
+       FROM pets p
+       JOIN users u ON u.id = p.user_id
+       ${qy.status ? 'WHERE p.verification_status = $1' : "WHERE p.verification_status <> 'UNVERIFIED'"}
+       ORDER BY p.updated_at DESC`,
+      qy.status ? [qy.status] : [],
+    );
+    const items = await Promise.all(rows.map(async (row) => ({
+      petId: row.pet_id,
+      petName: row.pet_name,
+      ownerId: row.owner_id,
+      ownerName: row.owner_name,
+      ownerEmail: row.owner_email,
+      verificationStatus: row.verification_status,
+      verificationMediaKey: row.verification_media_key,
+      detectedBreed: row.detected_breed,
+      verifiedAt: row.verified_at,
+      mediaUrl: row.verification_media_key
+        ? await createPresignedReadUrl({ key: row.verification_media_key, expiresIn: 900 }).catch(() => null)
+        : null,
+    })));
+    res.json(items);
+  }));
+
+  adminRouter.patch('/admin/pets/:id/verification', h<AuthedRequest>(async (req, res) => {
+    const body = parse(z.object({
+      status: z.enum(['VERIFIED', 'REJECTED']),
+    }), req.body);
+    const pet = await one(
+      'SELECT p.*, u.name AS owner_name FROM pets p JOIN users u ON u.id = p.user_id WHERE p.id = $1',
+      [idParam(req)],
+    );
+    if (!pet) throw notFound('Pet not found.');
+    if (body.status === 'VERIFIED' && pet.verification_status !== 'PENDING') {
+      throw conflict('Only pending pet verifications can be approved.');
+    }
+    if (body.status === 'REJECTED' && pet.verification_status !== 'PENDING') {
+      throw conflict('Only pending pet verifications can be rejected.');
+    }
+    const row = await one(
+      `UPDATE pets
+       SET verification_status = $2,
+           verified_at = CASE WHEN $2 = 'VERIFIED' THEN now() ELSE NULL END
+       WHERE id = $1 AND verification_status = 'PENDING'
+       RETURNING *`,
+      [pet.id, body.status],
+    );
+    if (!row) throw conflict('This pet verification is no longer pending.');
+    await audit(
+      req.user!.id,
+      'pet.verification_review',
+      `${body.status === 'VERIFIED' ? 'Approved' : 'Rejected'} verification for pet ${pet.name}`,
+    );
+    res.json({
+      petId: row.id,
+      verificationStatus: row.verification_status,
+      verificationMediaKey: row.verification_media_key,
+      detectedBreed: row.detected_breed,
+      verifiedAt: row.verified_at,
+    });
+  }));
 }));
 
 // ---------------------------------------------------------------- marketplace

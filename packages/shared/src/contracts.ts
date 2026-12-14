@@ -112,8 +112,99 @@ export type PetRecord = PetProfileInput & {
   /** Human-readable age derived from birthDate, e.g. "3 years". */
   age: string;
   discoverable: boolean;
+  verificationStatus?: PetVerificationStatus;
+  verificationMediaKey?: string;
+  detectedBreed?: string;
+  verifiedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+};
+
+export type PetVerificationStatus = 'UNVERIFIED' | 'PENDING' | 'VERIFIED' | 'REJECTED';
+export type PetPhotoVisibility = 'PRIVATE' | 'FRIENDS' | 'PUBLIC';
+
+export type PetPhotoRecord = {
+  id: string;
+  petId: string;
+  storageKey: string;
+  url: string;
+  caption: string;
+  visibility: PetPhotoVisibility;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type UserBlockRecord = {
+  blockerId: string;
+  blockedId: string;
+  createdAt: string;
+};
+
+export type ContentReportStatus = 'PENDING' | 'REVIEWED' | 'ACTIONED' | 'DISMISSED';
+export type ContentReportTargetType = 'USER' | 'PET' | 'MESSAGE' | 'PRODUCT' | 'EVENT' | 'COMMENT';
+
+export type ContentReportRecord = {
+  id: string;
+  reporterId: string;
+  targetType: ContentReportTargetType;
+  targetId: string;
+  reason: string;
+  details: string;
+  status: ContentReportStatus;
+  reviewerId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+};
+
+export type AdminReportRecord = ContentReportRecord & {
+  reporterName: string | null;
+  reporterEmail: string | null;
+  reviewerName: string | null;
+};
+
+export type DeleteAccountInput = { confirmation: 'DELETE' };
+export type BlockInput = { blockedId: string };
+export type CreateContentReportInput = {
+  targetType: ContentReportTargetType;
+  targetId: string;
+  reason: string;
+  details?: string;
+};
+
+export type PresignedUploadPurpose = 'pet_verification' | 'pet_gallery' | 'chat_photo';
+export type PresignedUploadInput = {
+  purpose: PresignedUploadPurpose;
+  contentType: 'image/jpeg' | 'image/png' | 'image/webp';
+  petId?: string;
+};
+export type PresignedUploadResponse = { key: string; uploadUrl: string; readUrl: string };
+export type PresignedReadResponse = { readUrl: string };
+
+export type PetPhotoInput = {
+  storageKey: string;
+  url: string;
+  caption?: string;
+  visibility?: PetPhotoVisibility;
+};
+export type PetVerificationInput = {
+  verificationMediaKey: string;
+  detectedBreed?: string;
+};
+export type PetVerificationRecord = {
+  petId: string;
+  verificationStatus: PetVerificationStatus;
+  verificationMediaKey: string;
+  detectedBreed: string;
+  verifiedAt: string | null;
+};
+
+export type AdminPetVerificationRecord = PetVerificationRecord & {
+  petName: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmail: string;
+  mediaUrl: string | null;
 };
 
 // =====================================================================
@@ -134,6 +225,7 @@ export type ProductCondition = (typeof PRODUCT_CONDITIONS)[number];
 
 export const LISTING_STATUSES = ["ACTIVE", "DRAFT", "SOLD_OUT", "ARCHIVED", "REMOVED"] as const;
 export type ListingStatus = (typeof LISTING_STATUSES)[number];
+export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
 
 /** Orders at or above this subtotal ship free; below it SHIPPING_FEE_PAISE is added. */
 export const FREE_SHIPPING_PAISE = 99_900;
@@ -150,6 +242,7 @@ export type Product = {
   pricePaise: number;
   stock: number;
   status: ListingStatus;
+  approvalStatus?: ApprovalStatus;
   /** Absolute image URLs; the first is the cover. */
   images: string[];
   city: string;
@@ -307,6 +400,7 @@ export type CareService = {
   isActive: boolean;
   ratingAvg: number;
   ratingCount: number;
+  approvalStatus?: ApprovalStatus;
   createdAt: string;
   updatedAt: string;
 };
@@ -412,6 +506,7 @@ export type EventRecord = Omit<EventInput, "image" | "lat" | "lng"> & {
   rsvpCount: number;
   /** Whether the requesting user has RSVPed. */
   rsvped: boolean;
+  approvalStatus?: ApprovalStatus;
   createdAt: string;
   updatedAt: string;
 };
@@ -515,6 +610,47 @@ export type PendingGreetings = {
   incoming: (DiscoverPet & { toPetId: string; toPetName: string })[];
   /** Dogs my dogs said hi to that haven't answered yet. */
   outgoing: (DiscoverPet & { fromPetId: string; fromPetName: string })[];
+};
+
+export type WalkRequestStatus = "PENDING" | "ACCEPTED" | "REJECTED";
+export type WalkRequest = {
+  id: string;
+  requesterUserId: string;
+  targetUserId: string;
+  requesterName?: string;
+  targetName?: string;
+  petId: string | null;
+  petName?: string | null;
+  proposedTime: string;
+  locationLabel: string;
+  status: WalkRequestStatus;
+  matchId: string | null;
+  createdAt: string;
+};
+export type WalkRequestInput = {
+  targetUserId: string;
+  petId: string;
+  proposedTime: string;
+  locationLabel: string;
+};
+
+export type VetProfileInput = {
+  clinicName: string;
+  description: string;
+  qualifications: string;
+  licenseNumber: string;
+  city?: string;
+  lat?: number | null;
+  lng?: number | null;
+  phone?: string;
+};
+export type VetProfile = VetProfileInput & {
+  id: string;
+  providerId: string;
+  approvalStatus: ApprovalStatus;
+  approvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 };
 
 // =====================================================================
